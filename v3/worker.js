@@ -107,12 +107,26 @@ const matchesHost = (hostname, entry) => {
   return false;
 };
 
+const MAIN_SCRIPTS = [
+  'data/inject/main/guard.js',
+  'data/inject/main/visibility.js',
+  'data/inject/main/focus.js',
+  'data/inject/main/mouse.js',
+  'data/inject/main/lifecycle.js',
+  'data/inject/main/idle.js',
+  'data/inject/main/fullscreen.js',
+  'data/inject/main/media.js',
+  'data/inject/main/timers.js',
+  'data/inject/main/events.js',
+  'data/inject/main.js'
+];
+
 /* inject the registered scripts into the already-open document (no reload needed);
    only runs in response to a user click */
 const applyNow = tabId => Promise.all([
   chrome.scripting.executeScript({
     target: {tabId, allFrames: true},
-    files: ['data/inject/main.js'],
+    files: MAIN_SCRIPTS,
     world: 'MAIN',
     injectImmediately: true
   }),
@@ -156,7 +170,7 @@ const activate = () => {
         await chrome.scripting.registerContentScripts([{
           ...props,
           'id': 'main',
-          'js': ['data/inject/main.js'],
+          'js': MAIN_SCRIPTS,
           'world': 'MAIN'
         }, {
           ...props,

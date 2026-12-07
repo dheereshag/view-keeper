@@ -26,7 +26,25 @@ test.afterEach(() => {
 
 const readV3 = rel => fs.readFileSync(path.join(ROOT, 'v3', rel), 'utf8');
 
-const MAIN_SRC = readV3('data/inject/main.js');
+const MAIN_SCRIPTS = [
+  'data/inject/main/guard.js',
+  'data/inject/main/visibility.js',
+  'data/inject/main/focus.js',
+  'data/inject/main/mouse.js',
+  'data/inject/main/lifecycle.js',
+  'data/inject/main/idle.js',
+  'data/inject/main/fullscreen.js',
+  'data/inject/main/media.js',
+  'data/inject/main/timers.js',
+  'data/inject/main/events.js',
+  'data/inject/main.js'
+];
+const MAIN_SRCS = MAIN_SCRIPTS.map(rel => ({ rel, src: readV3(rel) }));
+const runMainScripts = context => {
+  for (const { rel, src } of MAIN_SRCS) {
+    vm.runInContext(src, context, { filename: 'v3/' + rel });
+  }
+};
 const ISOLATED_SRC = readV3('data/inject/isolated.js');
 const OPTIONS_SRC = readV3('data/options/index.js');
 const WORKER_SRC = readV3('worker.js');
@@ -357,7 +375,10 @@ function createMainEnv(options = {}) {
   context.top = context;
 
   vm.createContext(context);
-  vm.runInContext(MAIN_SRC, context, { filename: 'v3/data/inject/main.js' });
+  if (options.setupContext) {
+    options.setupContext(context);
+  }
+  runMainScripts(context);
 
   return {
     context,
@@ -413,6 +434,11 @@ test('main.js: Document.prototype descriptors and Illegal invocation on {}', () 
   assert.equal(context.document.mozHidden, false);
   assert.equal(context.document.prerendering, false);
   assert.equal(context.document.wasDiscarded, false);
+  assert.equal(
+    Object.getOwnPropertySymbols(context).includes(Symbol.for('__lwys_ctv_reg__')),
+    false,
+    'transient registration symbol must not leak on globalThis'
+  );
 });
 
 test('main.js: idempotent applyNow() re-injection and isolated.js re-injection', () => {
@@ -420,13 +446,18 @@ test('main.js: idempotent applyNow() re-injection and isolated.js re-injection',
   const countBefore = context._listenerCount('visibilitychange');
   const getterBefore = Object.getOwnPropertyDescriptor(context.Document.prototype, 'visibilityState').get;
 
-  // Re-run main.js (simulating applyNow)
-  vm.runInContext(MAIN_SRC, context, { filename: 'v3/data/inject/main.js' });
+  // Re-run main scripts (simulating applyNow)
+  runMainScripts(context);
 
   assert.equal(context._listenerCount('visibilitychange'), countBefore);
   assert.equal(
     Object.getOwnPropertyDescriptor(context.Document.prototype, 'visibilityState').get,
     getterBefore
+  );
+  assert.equal(
+    Object.getOwnPropertySymbols(context).includes(Symbol.for('__lwys_ctv_reg__')),
+    false,
+    'transient registration symbol must not leak on globalThis'
   );
 
   // Test isolated.js idempotency
@@ -677,11 +708,18 @@ test('main.js: WakeLock spoofing and auto-re-request on visible', async () => {
   assert.equal(relEv.defaultPrevented, true);
   assert.equal(sentinel.released, false);
 
-  // Tab becomes visible again -> visibilitychange triggers auto-re-request
+  // Tab becomes visible again -> visibilitychange triggers auto-re-request before blocking page listeners
+  let pageVisListenerCalled = false;
+  context.addEventListener('visibilitychange', () => {
+    pageVisListenerCalled = true;
+  }, true);
   realState.hidden = false;
-  context.dispatchEvent(makeEvent('visibilitychange', { target: context.document }));
+  const visEv = makeEvent('visibilitychange', { target: context.document });
+  context.dispatchEvent(visEv);
   await new Promise(r => setTimeout(r, 10));
   assert.equal(wakeLockRequests.length, 2);
+  assert.equal(pageVisListenerCalled, false);
+  assert.equal(visEv.defaultPrevented, true);
 });
 
 test('main.js: IdleDetector spoofing', async () => {
@@ -977,4 +1015,151 @@ test('main.js: skips disallowed unload addEventListener under Permissions Policy
   unloadAllowed = true;
   context.EventTarget.prototype.addEventListener.call(vmWin, 'unload', fn);
   assert.deepEqual(calls, [['win', 'unload']]);
+});
+
+test('worker.js: MAIN_SCRIPTS in activate() and applyNow() match test/run.test.mjs', async () => {
+  const registeredScripts = [];
+  const executedCalls = [];
+
+  const workerCtx = {
+    console,
+    crypto: globalThis.crypto,
+    URL,
+    Date,
+    Math,
+    Promise,
+    navigator: { webdriver: true },
+    chrome: {
+      i18n: { getMessage: key => key },
+      storage: {
+        local: {
+          get(defaults, cb) {
+            cb({ ...defaults, enabled: true, hosts: ['example.com'] });
+          },
+          set() {}
+        },
+        onChanged: { addListener() {} }
+      },
+      scripting: {
+        unregisterContentScripts() {
+          return Promise.resolve();
+        },
+        registerContentScripts(scripts) {
+          registeredScripts.push(...scripts);
+          return Promise.resolve();
+        },
+        executeScript(arg) {
+          executedCalls.push(arg);
+          return Promise.resolve([]);
+        }
+      },
+      action: {
+        setBadgeText() {},
+        setBadgeBackgroundColor() {},
+        setTitle() {},
+        setIcon() {},
+        onClicked: { addListener() {} }
+      },
+      tabs: { query() {}, reload() {}, create() {} },
+      runtime: {
+        onStartup: { addListener() {} },
+        onInstalled: { addListener() {} },
+        onMessage: { addListener() {} },
+        setUninstallURL() {},
+        getManifest: () => ({ homepage_url: 'https://example.com', name: 'Test', version: '0.4.8' })
+      },
+      windows: { getCurrent() {}, create() {} },
+      management: { getSelf() {} }
+    }
+  };
+  vm.createContext(workerCtx);
+  vm.runInContext(WORKER_SRC, workerCtx, { filename: 'v3/worker.js' });
+
+  const workerMainScripts = JSON.parse(JSON.stringify(vm.runInContext('MAIN_SCRIPTS', workerCtx)));
+  assert.deepEqual(workerMainScripts, MAIN_SCRIPTS);
+
+  await vm.runInContext('activate()', workerCtx);
+  await new Promise(r => setTimeout(r, 10));
+  const mainEntry = registeredScripts.find(s => s.id === 'main');
+  assert.ok(mainEntry);
+  assert.deepEqual(JSON.parse(JSON.stringify(mainEntry.js)), MAIN_SCRIPTS);
+
+  await vm.runInContext('applyNow(123)', workerCtx);
+  const mainExec = executedCalls.find(c => c.world === 'MAIN');
+  assert.ok(mainExec);
+  assert.deepEqual(JSON.parse(JSON.stringify(mainExec.files)), MAIN_SCRIPTS);
+});
+
+test('main.js: patchRealm lazily patches child realms (iframe contentWindow / contentDocument / window.open)', () => {
+  const makeChildRealm = () => {
+    const childWinTarget = makeEventTarget();
+    class ChildDocument {}
+    Object.defineProperties(ChildDocument.prototype, {
+      visibilityState: { enumerable: true, configurable: true, get() { return 'hidden'; } },
+      hidden: { enumerable: true, configurable: true, get() { return true; } }
+    });
+    ChildDocument.prototype.hasFocus = () => false;
+
+    const childDoc = Object.create(ChildDocument.prototype);
+    childDoc.documentElement = { tagName: 'HTML' };
+    childDoc.body = { tagName: 'BODY' };
+
+    const childWin = {
+      Document: ChildDocument,
+      document: childDoc,
+      Function,
+      addEventListener: childWinTarget.addEventListener.bind(childWinTarget),
+      removeEventListener: childWinTarget.removeEventListener.bind(childWinTarget),
+      dispatchEvent: childWinTarget.dispatchEvent.bind(childWinTarget)
+    };
+    childDoc.defaultView = childWin;
+    return { childWin, childDoc };
+  };
+
+  const iframeRealm = makeChildRealm();
+  const docRealm = makeChildRealm();
+  const openRealm = makeChildRealm();
+
+  const { context } = createMainEnv({
+    setupContext(ctx) {
+      Object.defineProperty(ctx.HTMLIFrameElement.prototype, 'contentWindow', {
+        configurable: true,
+        enumerable: true,
+        get() {
+          return iframeRealm.childWin;
+        }
+      });
+      Object.defineProperty(ctx.HTMLIFrameElement.prototype, 'contentDocument', {
+        configurable: true,
+        enumerable: true,
+        get() {
+          return docRealm.childDoc;
+        }
+      });
+      ctx.open = () => openRealm.childWin;
+    }
+  });
+  iframeRealm.childWin.top = context.window;
+  docRealm.childWin.top = context.window;
+  openRealm.childWin.top = context.window;
+
+  assert.equal(iframeRealm.childDoc.visibilityState, 'hidden');
+  assert.equal(iframeRealm.childDoc.hidden, true);
+  assert.equal(iframeRealm.childDoc.hasFocus(), false);
+
+  const iframe = Object.create(context.HTMLIFrameElement.prototype);
+  assert.equal(iframe.contentWindow, iframeRealm.childWin);
+  assert.equal(iframeRealm.childDoc.visibilityState, 'visible');
+  assert.equal(iframeRealm.childDoc.hidden, false);
+  assert.equal(iframeRealm.childDoc.hasFocus(), true);
+
+  assert.equal(iframe.contentDocument, docRealm.childDoc);
+  assert.equal(docRealm.childDoc.visibilityState, 'visible');
+  assert.equal(docRealm.childDoc.hidden, false);
+  assert.equal(docRealm.childDoc.hasFocus(), true);
+
+  assert.equal(context.open('about:blank'), openRealm.childWin);
+  assert.equal(openRealm.childDoc.visibilityState, 'visible');
+  assert.equal(openRealm.childDoc.hidden, false);
+  assert.equal(openRealm.childDoc.hasFocus(), true);
 });
