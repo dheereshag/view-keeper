@@ -48,7 +48,6 @@
         e.source !== window ||
         !e.data ||
         e.data.__lwysCtv !== true ||
-        typeof e.data.nonce !== 'string' ||
         !e.ports ||
         !e.ports[0]
       ) {

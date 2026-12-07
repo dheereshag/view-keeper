@@ -190,6 +190,7 @@ function createMainEnv(options = {}) {
   };
 
   class Performance {}
+  Performance.prototype.now = () => Date.now();
   Performance.prototype.getEntries = () => realState.perfEntries;
   Performance.prototype.getEntriesByType = type => realState.perfEntries.filter(e => e.entryType === type);
   Performance.prototype.getEntriesByName = (name, type) =>
@@ -321,13 +322,39 @@ function createMainEnv(options = {}) {
         request(type = 'screen') {
           wakeLockRequests.push(type);
           const et = makeEventTarget();
+          let onrelease = null;
           const sentinel = {
             type,
             released: false,
             addEventListener: et.addEventListener.bind(et),
             removeEventListener: et.removeEventListener.bind(et),
-            dispatchEvent: et.dispatchEvent.bind(et)
+            dispatchEvent: et.dispatchEvent.bind(et),
+            release() {
+              if (this !== sentinel) {
+                throw new TypeError('Illegal invocation');
+              }
+              sentinel.released = true;
+              et.dispatchEvent(makeEvent('release'));
+              return Promise.resolve();
+            }
           };
+          /* native accessor: throws when invoked on anything but the real sentinel */
+          Object.defineProperty(sentinel, 'onrelease', {
+            configurable: true,
+            enumerable: true,
+            get() {
+              if (this !== sentinel) {
+                throw new TypeError('Illegal invocation');
+              }
+              return onrelease;
+            },
+            set(v) {
+              if (this !== sentinel) {
+                throw new TypeError('Illegal invocation');
+              }
+              onrelease = v;
+            }
+          });
           wakeLockSentinels.push(sentinel);
           return Promise.resolve(sentinel);
         }
@@ -1162,4 +1189,566 @@ test('main.js: patchRealm lazily patches child realms (iframe contentWindow / co
   assert.equal(openRealm.childDoc.visibilityState, 'visible');
   assert.equal(openRealm.childDoc.hidden, false);
   assert.equal(openRealm.childDoc.hasFocus(), true);
+});
+
+/* ------------------------------------------------------------------ */
+/* Regression tests (robustness pass)                                  */
+/* ------------------------------------------------------------------ */
+
+const delay = (ms = 20) => new Promise(r => setTimeout(r, ms));
+
+/* completes the main.js handshake from the test side and delivers prefs */
+const setPrefs = async (context, prefs) => {
+  const ch = new UnrefMessageChannel();
+  context.postMessage({ __lwysCtv: true }, '*', [ch.port2]);
+  ch.port1.postMessage({ type: 'prefs', prefs: { enabled: true, ...prefs } });
+  await delay();
+  return ch.port1;
+};
+
+test('lifecycle.js: visibilitychange hook runs even though visibility blocks the event', () => {
+  const meta = {
+    attrs: { content: '5; url=/next' },
+    hasAttribute(n) { return n in this.attrs; },
+    getAttribute(n) { return this.attrs[n]; },
+    setAttribute(n, v) { this.attrs[n] = v; },
+    removeAttribute(n) { delete this.attrs[n]; }
+  };
+  const { context, realState, navObj } = createMainEnv({
+    setupContext(ctx) {
+      ctx.document.querySelectorAll = () => [meta];
+    }
+  });
+
+  realState.hidden = true;
+  context.dispatchEvent(makeEvent('visibilitychange', { target: context.document }));
+  assert.equal(meta.hasAttribute('content'), false, 'meta refresh must be neutralized on hide');
+
+  navObj.dispatchEvent(makeEvent('navigate', {
+    navigationType: 'push',
+    cancelable: false,
+    destination: { url: 'https://example.com/x' }
+  }));
+  assert.equal(context._listenerCount('beforeunload'), 1);
+
+  realState.hidden = false;
+  context.dispatchEvent(makeEvent('visibilitychange', { target: context.document }));
+  assert.equal(context._listenerCount('beforeunload'), 0, 'beforeunload guard must be removed on show');
+});
+
+test('events.js: same listener added for two suppressed types keeps per-type checks', async () => {
+  const added = [];
+  const { context } = createMainEnv({
+    onProtoAddEventListener(type, fn) {
+      added.push({ type, fn });
+    }
+  });
+  await setPrefs(context, { visibility: false, lifecycle: true });
+
+  let calls = 0;
+  const listener = () => calls++;
+  const add = context.EventTarget.prototype.addEventListener;
+  add.call(context.document, 'freeze', listener);
+  add.call(context.document, 'visibilitychange', listener);
+
+  added.find(a => a.type === 'freeze').fn(makeEvent('freeze'));
+  assert.equal(calls, 0, 'freeze is suppressed (lifecycle on)');
+  added.find(a => a.type === 'visibilitychange').fn(makeEvent('visibilitychange'));
+  assert.equal(calls, 1, 'visibilitychange is not suppressed (visibility off)');
+});
+
+test('fullscreen.js: fullscreen exit while hidden keeps the recorded element', async () => {
+  const { context, realState } = createMainEnv();
+  await setPrefs(context, { fullscreen: true });
+
+  const el = { tagName: 'VIDEO' };
+  realState.fullscreenElement = el;
+  context.dispatchEvent(makeEvent('fullscreenchange', { target: context.document }));
+
+  realState.hidden = true;
+  realState.fullscreenElement = null;
+  const ev = makeEvent('fullscreenchange', { target: context.document });
+  context.dispatchEvent(ev);
+  assert.equal(ev.defaultPrevented, true);
+  assert.equal(context.document.fullscreenElement, el);
+  assert.equal(context.document.fullscreen, true);
+});
+
+test('fullscreen.js: resize is only blocked while a fullscreen state is being spoofed', async () => {
+  const { context, realState } = createMainEnv();
+  await setPrefs(context, { fullscreen: true });
+
+  realState.hidden = true;
+  const r1 = makeEvent('resize', { target: context.window });
+  context.dispatchEvent(r1);
+  assert.equal(r1.defaultPrevented, false, 'not fullscreen -> resize passes');
+
+  realState.hidden = false;
+  realState.fullscreenElement = { tagName: 'DIV' };
+  context.dispatchEvent(makeEvent('fullscreenchange', { target: context.document }));
+  realState.hidden = true;
+  const r2 = makeEvent('resize', { target: context.window });
+  context.dispatchEvent(r2);
+  assert.equal(r2.defaultPrevented, true, 'fullscreen spoofed -> resize blocked');
+});
+
+test('fullscreen.js: setting onchange on a spoofed MediaQueryList does not throw', async () => {
+  let handler = null;
+  const { context, realState } = createMainEnv({
+    setupContext(ctx) {
+      ctx.matchMedia = query => {
+        const mql = { media: query, matches: false };
+        Object.defineProperty(mql, 'onchange', {
+          configurable: true,
+          get() {
+            if (this !== mql) {
+              throw new TypeError('Illegal invocation');
+            }
+            return handler;
+          },
+          set(v) {
+            if (this !== mql) {
+              throw new TypeError('Illegal invocation');
+            }
+            handler = v;
+          }
+        });
+        return mql;
+      };
+    }
+  });
+  await setPrefs(context, { fullscreen: true });
+  realState.fullscreenElement = { tagName: 'DIV' };
+  context.dispatchEvent(makeEvent('fullscreenchange', { target: context.document }));
+  realState.hidden = true;
+
+  const mql = context.matchMedia('(display-mode: fullscreen)');
+  assert.equal(mql.matches, true);
+  const fn = () => {};
+  mql.onchange = fn;
+  assert.equal(handler, fn);
+});
+
+test('media.js: WakeLock proxy follows re-acquired sentinels across cycles', async () => {
+  const { context, realState, wakeLockRequests, wakeLockSentinels } = createMainEnv();
+  const lock = await context.navigator.wakeLock.request('screen');
+
+  const fn = () => {};
+  lock.onrelease = fn;
+  assert.equal(wakeLockSentinels[0].onrelease, fn);
+
+  const cycle = async index => {
+    realState.hidden = true;
+    const rel = makeEvent('release');
+    wakeLockSentinels[index].released = true;
+    wakeLockSentinels[index].dispatchEvent(rel);
+    assert.equal(rel.defaultPrevented, true, `release #${index} blocked while hidden`);
+    realState.hidden = false;
+    context.dispatchEvent(makeEvent('visibilitychange', { target: context.document }));
+    await delay(10);
+  };
+
+  await cycle(0);
+  assert.equal(wakeLockRequests.length, 2);
+  assert.equal(lock.released, false, 'reads the re-acquired sentinel');
+  assert.equal(wakeLockSentinels[1].onrelease, fn, 'onrelease carried over');
+
+  await cycle(1);
+  assert.equal(wakeLockRequests.length, 3, 'second cycle is protected too');
+});
+
+test('media.js: page-initiated WakeLock release is not re-requested', async () => {
+  const { context, realState, wakeLockRequests } = createMainEnv();
+  const lock = await context.navigator.wakeLock.request('screen');
+  await lock.release();
+  assert.equal(lock.released, true);
+
+  realState.hidden = false;
+  context.dispatchEvent(makeEvent('visibilitychange', { target: context.document }));
+  await delay(10);
+  assert.equal(wakeLockRequests.length, 1);
+});
+
+test('visibility.js: getEntriesByName("hidden") without a type hides visibility-state entries', () => {
+  const { context } = createMainEnv();
+  assert.equal(context.performance.getEntriesByName('hidden').length, 0);
+});
+
+test('timers.js: pending native rAF callbacks move to timers when the page hides', async () => {
+  const { context, realState, rafQueue, cancelledRealRafs } = createMainEnv();
+  let ran = false;
+  context.requestAnimationFrame(() => { ran = true; });
+  assert.equal(rafQueue.size, 1);
+
+  realState.hidden = true;
+  context.dispatchEvent(makeEvent('visibilitychange', { target: context.document }));
+  assert.equal(cancelledRealRafs.length, 1);
+  await delay(40);
+  assert.equal(ran, true);
+});
+
+/* ---------- worker.js ---------- */
+
+function createWorkerEnv(opts = {}) {
+  const state = {
+    prefs: { enabled: true, hosts: [], badge: true, reload: false, ...opts.prefs },
+    sets: [],
+    reloads: [],
+    titles: [],
+    badges: [],
+    created: [],
+    exec: [],
+    listeners: {}
+  };
+  const listen = name => ({ addListener(fn) { state.listeners[name] = fn; } });
+  const ctx = {
+    console: { log() {}, error() {}, info() {} },
+    crypto: globalThis.crypto,
+    URL,
+    chrome: {
+      i18n: { getMessage: key => key },
+      storage: {
+        local: {
+          get(defaults, cb) {
+            cb({ ...defaults, ...state.prefs });
+          },
+          set(p) {
+            state.sets.push(JSON.parse(JSON.stringify(p)));
+            Object.assign(state.prefs, p);
+            return Promise.resolve();
+          }
+        },
+        onChanged: listen('storage')
+      },
+      scripting: {
+        unregisterContentScripts: () => Promise.resolve(),
+        registerContentScripts: () => Promise.resolve(),
+        executeScript: opts.executeScript || (arg => {
+          state.exec.push(arg);
+          return Promise.resolve(opts.frames);
+        })
+      },
+      action: {
+        setBadgeText: opts.setBadgeText || (a => { state.badges.push(a.text); return Promise.resolve(); }),
+        setBadgeBackgroundColor: () => Promise.resolve(),
+        setTitle: a => { state.titles.push(a.title); return Promise.resolve(); },
+        setIcon: () => Promise.resolve(),
+        onClicked: listen('click')
+      },
+      tabs: {
+        query: () => Promise.resolve([{ id: 1 }]),
+        reload: id => { state.reloads.push(id); return Promise.resolve(); }
+      },
+      runtime: {
+        onStartup: listen('startup'),
+        onInstalled: { addListener(fn) { (state.listeners.installed ||= []).push(fn); } },
+        onMessage: listen('message')
+      },
+      windows: {
+        getCurrent: opts.getCurrent || (() => Promise.resolve({ left: 0, top: 0, width: 1000, height: 800 })),
+        create: arg => { state.created.push(arg); return Promise.resolve(); }
+      },
+      ...opts.chrome
+    }
+  };
+  vm.createContext(ctx);
+  vm.runInContext(WORKER_SRC, ctx, { filename: 'v3/worker.js' });
+  return { ctx, state };
+}
+
+test('worker.js: clicking with "*" in the list keeps "*" and shows the star note', async () => {
+  const { state } = createWorkerEnv({
+    prefs: { hosts: ['*'] },
+    frames: [{ frameId: 0, result: { hostname: 'a.com', protected: true } }]
+  });
+  state.listeners.click({ id: 1, url: 'https://a.com/' });
+  await delay();
+  assert.ok(state.sets.every(s => s.hosts.includes('*')), 'never drops "*"');
+  assert.deepEqual(JSON.parse(JSON.stringify(state.prefs.hosts)), ['*']);
+  assert.ok(state.titles.some(t => t.includes('title_star_note')));
+});
+
+test('worker.js: legacy reload runs even when the host list does not change', async () => {
+  const { state } = createWorkerEnv({
+    prefs: { hosts: [], reload: true },
+    frames: [{ frameId: 0, result: { hostname: 'a.com', protected: true } }]
+  });
+  state.listeners.click({ id: 7, url: 'https://a.com/' });
+  await delay();
+  assert.deepEqual(state.reloads, [7]);
+});
+
+test('worker.js: applyNow injects MAIN before ISOLATED', async () => {
+  const order = [];
+  let releaseMain;
+  const { ctx } = createWorkerEnv({
+    executeScript(arg) {
+      order.push(arg.world);
+      if (arg.world === 'MAIN') {
+        return new Promise(r => { releaseMain = r; });
+      }
+      return Promise.resolve([]);
+    }
+  });
+  const p = vm.runInContext('applyNow(1)', ctx);
+  await delay(5);
+  assert.deepEqual(order, ['MAIN']);
+  releaseMain([]);
+  await p;
+  assert.deepEqual(order, ['MAIN', 'ISOLATED']);
+});
+
+test('worker.js: click survives executeScript resolving to nothing', async () => {
+  const { state } = createWorkerEnv({ frames: undefined });
+  state.listeners.click({ id: 1, url: 'https://a.com/' });
+  await delay();
+  assert.ok(state.badges.length > 0, 'something is painted instead of throwing');
+});
+
+test('worker.js: paint swallows rejections for closed tabs', async () => {
+  const unhandled = [];
+  const onUnhandled = e => unhandled.push(e);
+  process.on('unhandledRejection', onUnhandled);
+  try {
+    const { ctx } = createWorkerEnv({
+      setBadgeText: () => Promise.reject(new Error('No tab with id: 1'))
+    });
+    vm.runInContext('paint(1, "x", [0, 0, 0, 255], "t")', ctx);
+    await delay();
+    assert.equal(unhandled.length, 0);
+  }
+  finally {
+    process.off('unhandledRejection', onUnhandled);
+  }
+});
+
+test('worker.js: mode() still opens the guide when no window is available', async () => {
+  const { state } = createWorkerEnv({
+    prefs: { 'mode-displayed': false, hosts: [] },
+    getCurrent: () => Promise.reject(new Error('No current window'))
+  });
+  for (const fn of state.listeners.installed) {
+    fn({ reason: 'update' });
+  }
+  await delay();
+  assert.equal(state.created.length, 1);
+});
+
+test('worker.js: validate message rejects non-array hosts', async () => {
+  const { state } = createWorkerEnv();
+  const reply = await new Promise((resolve, reject) => {
+    try {
+      state.listeners.message({ method: 'validate', hosts: 'a.com' }, {}, resolve);
+    }
+    catch (e) {
+      reject(e);
+    }
+  });
+  assert.equal(typeof reply, 'string');
+  assert.ok(reply.length > 0);
+});
+
+/* ---------- options page ---------- */
+
+function createOptionsEnv({ omit = [], validate = () => '' } = {}) {
+  const elements = new Map();
+  const makeEl = (id, props = {}) => {
+    const et = makeEventTarget();
+    const el = {
+      id,
+      checked: false,
+      disabled: false,
+      value: '',
+      textContent: '',
+      classList: { add() {}, remove() {} },
+      dataset: {},
+      hasAttribute: () => false,
+      addEventListener: et.addEventListener.bind(et),
+      dispatchEvent: et.dispatchEvent.bind(et),
+      ...props
+    };
+    elements.set(id, el);
+    return el;
+  };
+  const ids = [
+    'aggressive', 'blur', 'focus', 'redirect', 'visibility', 'pointercapture',
+    'fullscreen', 'lifecycle', 'wakelock', 'pip', 'mouseleave', 'mouseout',
+    'log', 'badge', 'reload', 'all-sites', 'hosts', 'policies', 'toast', 'save',
+    'redirect-container', 'reset', 'test', 'support', 'report'
+  ];
+  for (const id of ids) {
+    if (!omit.includes(id)) {
+      makeEl(id);
+    }
+  }
+  const state = { saved: null, defaults: null };
+  const docTarget = makeEventTarget();
+  const ctx = {
+    document: {
+      getElementById: id => elements.get(id),
+      querySelectorAll: () => [],
+      addEventListener: docTarget.addEventListener.bind(docTarget)
+    },
+    window: {},
+    chrome: {
+      storage: {
+        local: {
+          get(defaults, cb) {
+            state.defaults = defaults;
+            cb(defaults);
+          },
+          set(prefs) {
+            state.saved = JSON.parse(JSON.stringify(prefs));
+            return Promise.resolve();
+          }
+        }
+      },
+      runtime: {
+        sendMessage(msg) {
+          return Promise.resolve(msg.method === 'validate' ? validate(msg.hosts) : undefined);
+        },
+        getManifest: () => ({})
+      },
+      tabs: { create() {} }
+    },
+    console: { error() {}, info() {}, log() {} },
+    setTimeout,
+    clearTimeout
+  };
+  vm.createContext(ctx);
+  vm.runInContext(OPTIONS_SRC, ctx, { filename: 'v3/data/options/index.js' });
+  const save = async () => {
+    elements.get('save').dispatchEvent(makeEvent('click'));
+    await delay();
+  };
+  return { el: id => elements.get(id), state, save };
+}
+
+test('options: loads without the removed Support/Report buttons', () => {
+  assert.doesNotThrow(() => createOptionsEnv({ omit: ['support', 'report'] }));
+});
+
+test('options: hosts split on newlines/spaces, lowercased and deduped', async () => {
+  const env = createOptionsEnv({ omit: ['support', 'report'] });
+  env.el('hosts').value = 'Example.com\nexample.com,  b.com\n\n';
+  await env.save();
+  assert.deepEqual(env.state.saved.hosts, ['example.com', 'b.com']);
+});
+
+test('options: rejected hosts are reported in the saved message', async () => {
+  const env = createOptionsEnv({
+    omit: ['support', 'report'],
+    validate: hosts => (hosts.includes('bad.com') ? 'Invalid host' : '')
+  });
+  env.el('hosts').value = 'good.com, bad.com';
+  await env.save();
+  assert.deepEqual(env.state.saved.hosts, ['good.com']);
+  assert.match(env.el('toast').textContent, /saved/i);
+  assert.match(env.el('toast').textContent, /bad\.com/);
+});
+
+test('options: policy values must be arrays of known keys', async () => {
+  const env = createOptionsEnv({ omit: ['support', 'report'] });
+  for (const bad of ['{"a.com":"blur"}', '{"a.com":["nope"]}', '{"a.com":[1]}']) {
+    env.state.saved = null;
+    env.el('policies').value = bad;
+    await env.save();
+    assert.equal(env.state.saved, null, `${bad} must not be saved`);
+    assert.match(env.el('toast').textContent, /Policies Error/);
+  }
+  env.el('policies').value = '{"a.com":["blur","focus"]}';
+  await env.save();
+  assert.deepEqual(env.state.saved.policies, { 'a.com': ['blur', 'focus'] });
+});
+
+test('options: redirect checkbox is disabled when the Navigation API is missing', () => {
+  const env = createOptionsEnv({ omit: ['support', 'report'] });
+  assert.equal(env.el('redirect').disabled, true);
+});
+
+test('defaults agree across main.js, isolated.js and the options page', () => {
+  const mainSrc = readV3('data/inject/main.js');
+  const literal = mainSrc.match(/const prefs = (\{[\s\S]*?\});/)[1];
+  const mainPrefs = vm.runInNewContext('(' + literal + ')');
+
+  let isoDefaults = null;
+  const isoCtx = {
+    window: { top: null, postMessage() {} },
+    location: { hostname: 'a.com' },
+    parent: {},
+    MessageChannel: UnrefMessageChannel,
+    crypto: globalThis.crypto,
+    chrome: {
+      storage: { local: { get(d) { isoDefaults = d; } }, onChanged: { addListener() {} } },
+      runtime: { sendMessage: () => Promise.resolve() }
+    }
+  };
+  isoCtx.self = isoCtx;
+  vm.createContext(isoCtx);
+  vm.runInContext(ISOLATED_SRC, isoCtx);
+
+  const optDefaults = createOptionsEnv({ omit: ['support', 'report'] }).state.defaults;
+
+  for (const [key, value] of Object.entries(mainPrefs)) {
+    assert.equal(isoDefaults[key], value, `isolated.js default for ${key}`);
+    if (key !== 'enabled') {
+      assert.equal(optDefaults[key], value, `options default for ${key}`);
+    }
+  }
+});
+
+test('media.js: WakeLock release is a stable function', async () => {
+  const { context } = createMainEnv();
+  const lock = await context.navigator.wakeLock.request('screen');
+  assert.equal(lock.release, lock.release);
+});
+
+test('options POLICY_KEYS match isolated.js PREF_KEYS', () => {
+  const isoKeys = vm.runInNewContext(ISOLATED_SRC.match(/const PREF_KEYS = (\[[\s\S]*?\]);/)[1]);
+  const optKeys = vm.runInNewContext(OPTIONS_SRC.match(/const POLICY_KEYS = (\[[\s\S]*?\]);/)[1]);
+  assert.deepEqual([...optKeys].sort(), [...isoKeys].sort());
+});
+
+test('worker.js: star click on an unprotected page injects now', async () => {
+  const { state } = createWorkerEnv({
+    prefs: { hosts: ['*'] },
+    frames: [{ frameId: 0, result: { hostname: 'a.com', protected: false } }]
+  });
+  state.listeners.click({ id: 1, url: 'https://a.com/' });
+  await delay();
+  assert.ok(state.exec.some(c => c.world === 'MAIN' && c.files), 'applyNow ran');
+  assert.deepEqual(JSON.parse(JSON.stringify(state.prefs.hosts)), ['*']);
+});
+
+test('worker.js: star click with the extension disabled paints OFF', async () => {
+  const { state } = createWorkerEnv({
+    prefs: { hosts: ['*'], enabled: false },
+    frames: [{ frameId: 0, result: { hostname: 'a.com', protected: true } }]
+  });
+  state.listeners.click({ id: 1, url: 'https://a.com/' });
+  await delay();
+  assert.equal(state.badges.at(-1), 'OFF');
+});
+
+test('media.js: page-initiated release while hidden is not hidden from the page', async () => {
+  const { context, realState } = createMainEnv();
+  const lock = await context.navigator.wakeLock.request('screen');
+  let pageSaw = false;
+  lock.addEventListener('release', () => { pageSaw = true; });
+  realState.hidden = true;
+  await lock.release();
+  assert.equal(pageSaw, true);
+  assert.equal(lock.released, true);
+});
+
+test('timers.js: rAF callbacks queued while hidden run together with one timestamp', async () => {
+  const { context, realState } = createMainEnv();
+  realState.hidden = true;
+  const stamps = [];
+  for (let i = 0; i < 3; i++) {
+    context.requestAnimationFrame(ts => stamps.push(ts));
+  }
+  await delay(25);
+  assert.equal(stamps.length, 3);
+  assert.equal(new Set(stamps).size, 1);
 });

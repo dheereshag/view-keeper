@@ -52,21 +52,19 @@
   </fieldset>
 
   <h2>List of Hostnames</h2>
-  <p id="hosts-description">List of hostnames where the extension is active, separated by commas. You can modify this list by clicking the action button to add or remove hostnames. Enabling the extension on all hostnames with "*" is possible but discouraged, as it may negatively impact performance. Instead, limit the extension's use to hostnames that require an active tab to function properly. Example: example.com, *.example.com, www.example.com</p>
+  <p id="hosts-description">List of hostnames where the extension is active, separated by commas, spaces or new lines. You can modify this list by clicking the action button to add or remove hostnames. Enabling the extension on all hostnames with "*" is possible but discouraged, as it may negatively impact performance. Instead, limit the extension's use to hostnames that require an active tab to function properly. Example: example.com, *.example.com, www.example.com</p>
   <textarea id="hosts" rows="8" placeholder="example.com, *.example.com, www.example.com" aria-describedby="hosts-description"></textarea>
   <div class="flex">
     <input type="checkbox" id="all-sites">
     <label for="all-sites">Enable on all websites (adds the "*" wildcard to the list). Selecting this check box adds the wildcard; clearing it removes the wildcard.</label>
   </div>
-  <h2><a data-href="faq6" target="_blank">Policies</a></h2>
-  <p id="policies-description">A JSON object to prevent blocking of some events that conflict with particular hostnames. Example: {"docs.google.com": ["blur"]}</p>
+  <h2>Policies</h2>
+  <p id="policies-description">A JSON object to prevent blocking of some events that conflict with particular hostnames. Each hostname maps to a list of: blur, focus, redirect, mouseleave, mouseout, visibility, pointercapture, fullscreen, aggressive, lifecycle, wakelock, pip. Example: {"docs.google.com": ["blur"]}</p>
   <textarea id="policies" rows="10" placeholder='{
   "docs.google.com": ["blur"]
 }' aria-describedby="policies-description"></textarea>
 
   <p>
-    <input type="button" id="support" value="Support Development">
-    <input type="button" id="report" value="Report Bugs">
     <input type="button" id="test" value="Test Rules">
   </p>
   <div>

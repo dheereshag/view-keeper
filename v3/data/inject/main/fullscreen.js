@@ -50,9 +50,12 @@
       const fsElProps = ['fullscreenElement', 'webkitFullscreenElement', 'mozFullScreenElement', 'msFullscreenElement'];
       const fsBoolProps = ['fullscreen', 'webkitIsFullScreen', 'mozFullScreen'];
 
+      /* only record while visible; an exit that happens in the background is hidden */
       const onFsChange = e => {
-        recordedFsElement = readRealFsElement();
-        if (isFullscreenSpoofed()) {
+        if (!realHidden()) {
+          recordedFsElement = readRealFsElement();
+        }
+        else if (isFullscreenSpoofed()) {
           block(e);
         }
       };
@@ -139,6 +142,10 @@
                   }
                   const val = Reflect.get(t, prop, t);
                   return typeof val === 'function' ? val.bind(t) : val;
+                },
+                /* the default trap would call native setters with the proxy as receiver */
+                set(t, prop, value) {
+                  return Reflect.set(t, prop, value, t);
                 }
               });
             }
@@ -150,13 +157,13 @@
       }
 
       win.addEventListener('resize', e => {
-        if (isFullscreenSpoofed()) {
+        if (isFullscreenActiveSpoof()) {
           block(e);
         }
       }, true);
       if (win.visualViewport && typeof win.visualViewport.addEventListener === 'function') {
         win.visualViewport.addEventListener('resize', e => {
-          if (isFullscreenSpoofed()) {
+          if (isFullscreenActiveSpoof()) {
             block(e);
           }
         }, true);
@@ -164,7 +171,7 @@
 
       for (const ev of ['screenschange', 'currentscreenchange']) {
         win.addEventListener(ev, e => {
-          if (isFullscreenSpoofed()) {
+          if (isFullscreenActiveSpoof()) {
             block(e);
           }
         }, true);
@@ -172,7 +179,7 @@
       if (win.screen && typeof win.screen.addEventListener === 'function') {
         for (const ev of ['change', 'screenschange', 'currentscreenchange']) {
           win.screen.addEventListener(ev, e => {
-            if (isFullscreenSpoofed()) {
+            if (isFullscreenActiveSpoof()) {
               block(e);
             }
           }, true);

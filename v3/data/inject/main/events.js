@@ -40,17 +40,22 @@
             }
             const check = SUPPRESSED_EVENTS[type];
             if (check && (self === win || self === doc) && typeof listener === 'function') {
-              let perTarget = listenerWrappers.get(listener);
-              if (!perTarget) {
-                perTarget = function(e) {
+              let byType = listenerWrappers.get(listener);
+              if (!byType) {
+                byType = new Map();
+                listenerWrappers.set(listener, byType);
+              }
+              let wrapped = byType.get(type);
+              if (!wrapped) {
+                wrapped = function(e) {
                   if (check()) {
                     return;
                   }
                   return listener.call(this, e);
                 };
-                listenerWrappers.set(listener, perTarget);
+                byType.set(type, wrapped);
               }
-              return Reflect.apply(target, self, [type, perTarget, options]);
+              return Reflect.apply(target, self, [type, wrapped, options]);
             }
             return Reflect.apply(target, self, args);
           }
@@ -60,7 +65,7 @@
           apply(target, self, args) {
             const [type, listener, options] = args;
             if (SUPPRESSED_EVENTS[type] && (self === win || self === doc) && typeof listener === 'function') {
-              const wrapped = listenerWrappers.get(listener);
+              const wrapped = listenerWrappers.get(listener)?.get(type);
               if (wrapped) {
                 return Reflect.apply(target, self, [type, wrapped, options]);
               }

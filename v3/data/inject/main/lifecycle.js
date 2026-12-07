@@ -7,7 +7,8 @@
         doc,
         isActive,
         block,
-        realHidden
+        realHidden,
+        beforeVisibilityBlock
       } = ctx;
 
       /* Category D: Lifecycle & Navigation Redirects */
@@ -63,7 +64,8 @@
             }
           }
         });
-        win.addEventListener('visibilitychange', () => {
+        /* runs before the visibilitychange blocker, which would otherwise stop it */
+        beforeVisibilityBlock.push(() => {
           if (!realHidden()) {
             redirectHref = null;
             win.removeEventListener('beforeunload', onBeforeUnload);
@@ -71,7 +73,7 @@
           else {
             neutralizeMetaRefresh();
           }
-        }, true);
+        });
       }
 
       if (typeof win.MutationObserver === 'function') {

@@ -1,0 +1,7 @@
+{
+  "name": "view-keeper",
+  "private": true,
+  "scripts": {
+    "test": "node --test test/"
+  }
+}

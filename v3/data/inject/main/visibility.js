@@ -112,46 +112,27 @@
         if (!Array.isArray(entries)) {
           return entries;
         }
-        if (type === 'visibility-state' && name === 'hidden') {
-          return [];
+        if (name === 'hidden' && (type == null || type === 'visibility-state')) {
+          return entries.filter(entry => !entry || entry.entryType !== 'visibility-state');
         }
         return entries.map(rewritePerfEntry);
       };
 
-      if (win.Performance && win.Performance.prototype) {
-        wrapProtoMethod(win.Performance.prototype, 'getEntries', {
+      const perfTarget = (win.Performance && win.Performance.prototype) || win.performance;
+      if (perfTarget) {
+        wrapProtoMethod(perfTarget, 'getEntries', {
           apply(target, self, args) {
             const res = Reflect.apply(target, self, args);
             return isActive('aggressive') ? filterPerfEntries(res) : res;
           }
         });
-        wrapProtoMethod(win.Performance.prototype, 'getEntriesByType', {
+        wrapProtoMethod(perfTarget, 'getEntriesByType', {
           apply(target, self, args) {
             const res = Reflect.apply(target, self, args);
             return isActive('aggressive') ? filterPerfEntries(res, null, args[0]) : res;
           }
         });
-        wrapProtoMethod(win.Performance.prototype, 'getEntriesByName', {
-          apply(target, self, args) {
-            const res = Reflect.apply(target, self, args);
-            return isActive('aggressive') ? filterPerfEntries(res, args[0], args[1]) : res;
-          }
-        });
-      }
-      else if (win.performance) {
-        wrapProtoMethod(win.performance, 'getEntries', {
-          apply(target, self, args) {
-            const res = Reflect.apply(target, self, args);
-            return isActive('aggressive') ? filterPerfEntries(res) : res;
-          }
-        });
-        wrapProtoMethod(win.performance, 'getEntriesByType', {
-          apply(target, self, args) {
-            const res = Reflect.apply(target, self, args);
-            return isActive('aggressive') ? filterPerfEntries(res, null, args[0]) : res;
-          }
-        });
-        wrapProtoMethod(win.performance, 'getEntriesByName', {
+        wrapProtoMethod(perfTarget, 'getEntriesByName', {
           apply(target, self, args) {
             const res = Reflect.apply(target, self, args);
             return isActive('aggressive') ? filterPerfEntries(res, args[0], args[1]) : res;

@@ -9,18 +9,23 @@ const COLORS = {
   off: [176, 24, 24, 255]
 };
 
+/* the tab may close at any moment; tab-scoped calls must not leave unhandled rejections */
+const ignore = () => {};
+
 const paint = (tabId, text, color, title) => {
-  chrome.action.setBadgeText({tabId, text});
+  chrome.action.setBadgeText({tabId, text}).catch(ignore);
   if (color) {
     chrome.action.setBadgeBackgroundColor({
       tabId,
       color
-    });
+    }).catch(ignore);
   }
   if (title) {
-    chrome.action.setTitle({tabId, title});
+    chrome.action.setTitle({tabId, title}).catch(ignore);
   }
 };
+
+const reload = tabId => chrome.tabs.reload(tabId).catch(ignore);
 
 const urlHost = url => {
   try {
@@ -122,21 +127,22 @@ const MAIN_SCRIPTS = [
 ];
 
 /* inject the registered scripts into the already-open document (no reload needed);
-   only runs in response to a user click */
-const applyNow = tabId => Promise.all([
-  chrome.scripting.executeScript({
+   only runs in response to a user click. MAIN must run first: it listens for the
+   handshake that isolated.js posts as soon as it runs */
+const applyNow = async tabId => {
+  await chrome.scripting.executeScript({
     target: {tabId, allFrames: true},
     files: MAIN_SCRIPTS,
     world: 'MAIN',
     injectImmediately: true
-  }),
-  chrome.scripting.executeScript({
+  });
+  await chrome.scripting.executeScript({
     target: {tabId, allFrames: true},
     files: ['data/inject/isolated.js'],
     world: 'ISOLATED',
     injectImmediately: true
-  })
-]);
+  });
+};
 
 /* enable or disable */
 const activate = () => {
@@ -218,7 +224,7 @@ chrome.action.onClicked.addListener(tab => chrome.storage.local.get({
   const {enabled, badge, reload: legacy} = prefs;
   let hosts = prefs.hosts.slice();
 
-  const a = await chrome.scripting.executeScript({
+  const frames = await chrome.scripting.executeScript({
     target: {
       tabId: tab.id,
       allFrames: true
@@ -231,7 +237,7 @@ chrome.action.onClicked.addListener(tab => chrome.storage.local.get({
       protected: self.PROTECTED === true
     }),
     injectImmediately: true
-  }).catch(e => [{
+  }).catch(() => [{
     result: {
       hostname: urlHost(tab.url),
       protected: false
@@ -239,8 +245,9 @@ chrome.action.onClicked.addListener(tab => chrome.storage.local.get({
     frameId: 0
   }]);
 
-  const hostnames = (a || []).map(o => o.result?.hostname).filter((s, i, l) => s && l.indexOf(s) === i);
-  const topEntry = (a || []).find(o => o.frameId === 0) || a[0] || {};
+  const results = frames || [];
+  const hostnames = results.map(o => o.result?.hostname).filter((s, i, l) => s && l.indexOf(s) === i);
+  const topEntry = results.find(o => o.frameId === 0) || results[0] || {};
   const top = topEntry.result?.hostname;
   if (!top) {
     return notify(tab.id, i18n('action_title_unknown'));
@@ -251,6 +258,23 @@ chrome.action.onClicked.addListener(tab => chrome.storage.local.get({
   // (the list entry might be a wildcard like *.example.com, or the doc is an
   // old session-restored tab) count as "on"
   if (topProtected || hosts.some(h => matchesHost(top, h))) {
+    // '*' cannot exclude a single site; removing it would disable every site
+    if (hosts.includes('*')) {
+      const title = i18n(enabled ? 'action_title_enabled' : 'action_title_disabled', top) + '\n' + i18n('title_star_note');
+      if (!enabled) {
+        return paint(tab.id, badge ? 'OFF' : '', COLORS.off, title);
+      }
+      if (!topProtected) { // e.g. '*' was added on the options page after this tab loaded
+        try {
+          await applyNow(tab.id);
+        }
+        catch (e) {
+          console.error('[View Keeper]', 'Immediate injection failed; reloading the tab', e);
+          reload(tab.id);
+        }
+      }
+      return paint(tab.id, badge ? 'ON' : '', COLORS.on, title);
+    }
     for (const hostname of hostnames) {
       hosts = hosts.filter(h => !matchesHost(hostname, h));
     }
@@ -276,8 +300,11 @@ chrome.action.onClicked.addListener(tab => chrome.storage.local.get({
     }
 
     if (legacy) { // previous behavior; reload destroys the unsaved state
-      activate.actions.push(() => chrome.tabs.reload(tab.id));
-      chrome.storage.local.set({hosts}); // triggers activate(); drains activate.actions
+      await chrome.storage.local.set({hosts});
+      // queued only now, so an activate() already in flight cannot reload before the new registration
+      activate.actions.push(() => reload(tab.id));
+      // onChanged does not fire when hosts are unchanged; activate() drains activate.actions
+      activate();
       return;
     }
 
@@ -290,7 +317,7 @@ chrome.action.onClicked.addListener(tab => chrome.storage.local.get({
       catch (e) {
         console.error('[View Keeper]', 'Immediate injection failed; reloading the tab', e);
         paint(tab.id, badge ? 'ON' : '', COLORS.on, title);
-        chrome.tabs.reload(tab.id);
+        reload(tab.id);
         return;
       }
       /* the script is running now; it has already reported its ON state */
@@ -320,7 +347,7 @@ chrome.runtime.onMessage.addListener((request, sender, response) => {
           '32': '/data/icons/32.png',
           '48': '/data/icons/48.png'
         }
-      });
+      }).catch(ignore);
       const hostname = request.hostname || urlHost(sender.url) || '';
       if (hostname) {
         chrome.storage.local.get({badge: true}, ({badge}) => paint(
@@ -344,7 +371,7 @@ chrome.runtime.onMessage.addListener((request, sender, response) => {
           i18n('action_title_disabled', request.hostname || urlHost(sender.url) || '')
         ));
       }
-      chrome.tabs.reload(sender.tab.id);
+      reload(sender.tab.id);
     }
   }
   else if (request.method === 'validate') {
@@ -380,16 +407,19 @@ const mode = ({reason}) => {
 
     const width = 600;
     const height = 300;
-    const win = await chrome.windows.getCurrent();
-
-    chrome.windows.create({
+    const props = {
       url: '/data/guide/index.html',
       width,
       height,
-      left: win.left + Math.round((win.width - width) / 2),
-      top: win.top + Math.round((win.height - height) / 2),
       type: 'popup'
-    });
+    };
+    // there may be no window (e.g. an update applied in the background); then let Chrome place it
+    const win = await chrome.windows.getCurrent().catch(() => null);
+    if (win && [win.left, win.top, win.width, win.height].every(Number.isFinite)) {
+      props.left = win.left + Math.round((win.width - width) / 2);
+      props.top = win.top + Math.round((win.height - height) / 2);
+    }
+    chrome.windows.create(props).catch(e => console.error('[View Keeper]', 'Cannot open the guide', e));
   });
 };
 chrome.runtime.onInstalled.addListener(mode);

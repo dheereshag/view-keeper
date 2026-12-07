@@ -55,17 +55,13 @@
   else {
     self.PROTECTED = true;
 
-    const nonce = (typeof crypto !== 'undefined' && crypto.randomUUID)
-      ? crypto.randomUUID()
-      : Math.random().toString(36).slice(2) + Date.now().toString(36);
-
     const channel = new MessageChannel();
     const port = channel.port1;
     port.start?.();
 
+    /* the transferred port is the private channel; main.js accepts only the first handshake */
     window.postMessage({
-      __lwysCtv: true,
-      nonce
+      __lwysCtv: true
     }, '*', [channel.port2]);
 
     const update = () => chrome.storage.local.get(DEFAULTS, raw => {
