@@ -91,7 +91,7 @@ function makeEvent(type, extra = {}) {
   return ev;
 }
 
-function createMainEnv() {
+function createMainEnv(options = {}) {
   const realState = {
     hidden: false,
     hasFocus: true,
@@ -138,7 +138,7 @@ function createMainEnv() {
   const wakeLockSentinels = [];
 
   class EventTarget {}
-  EventTarget.prototype.addEventListener = function() {};
+  EventTarget.prototype.addEventListener = options.onProtoAddEventListener || function() {};
   EventTarget.prototype.removeEventListener = function() {};
 
   class Window {}
@@ -953,4 +953,28 @@ test('worker.js: activate() dirty-flag re-run and unique validate() IDs', async 
   assert.match(idB, /^test-/);
   assert.notEqual(idA, idB);
   assert.deepEqual(unregisteredIds.sort(), [idA, idB].sort());
+});
+
+test('main.js: skips disallowed unload addEventListener under Permissions Policy', () => {
+  const calls = [];
+  let vmWin;
+  const { context } = createMainEnv({
+    onProtoAddEventListener(type) {
+      calls.push([this === vmWin ? 'win' : 'doc', type]);
+    }
+  });
+  vmWin = vm.runInContext('window', context);
+  let unloadAllowed = false;
+  context.document.permissionsPolicy = {
+    allowsFeature: name => (name === 'unload' ? unloadAllowed : true)
+  };
+
+  const fn = () => {};
+  context.EventTarget.prototype.addEventListener.call(vmWin, 'unload', fn);
+  context.EventTarget.prototype.addEventListener.call(context.document, 'unload', fn);
+  assert.deepEqual(calls, []);
+
+  unloadAllowed = true;
+  context.EventTarget.prototype.addEventListener.call(vmWin, 'unload', fn);
+  assert.deepEqual(calls, [['win', 'unload']]);
 });
