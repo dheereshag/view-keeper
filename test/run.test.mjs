@@ -595,6 +595,19 @@ test('main.js: focusin/focusout (!realHasFocus check), pointerleave/pointerout, 
   context.dispatchEvent(plInner);
   assert.equal(plInner.defaultPrevented, false);
 
+  // mouseenter / pointerenter
+  const meDoc = makeEvent('mouseenter', { target: context.document.documentElement, relatedTarget: innerEl });
+  context.dispatchEvent(meDoc);
+  assert.equal(meDoc.defaultPrevented, true);
+
+  const peNull = makeEvent('pointerenter', { target: innerEl, relatedTarget: null });
+  context.dispatchEvent(peNull);
+  assert.equal(peNull.defaultPrevented, true);
+
+  const peInner = makeEvent('pointerenter', { target: innerEl, relatedTarget: context.document.body });
+  context.dispatchEvent(peInner);
+  assert.equal(peInner.defaultPrevented, false);
+
   const poNull = makeEvent('pointerout', { target: innerEl, relatedTarget: null });
   context.dispatchEvent(poNull);
   assert.equal(poNull.defaultPrevented, true);

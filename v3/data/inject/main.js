@@ -492,7 +492,7 @@
       }
 
       /* Category C: Mouse, Pointer & Pointer Lock */
-      for (const ev of ['mouseleave', 'pointerleave']) {
+      for (const ev of ['mouseleave', 'pointerleave', 'mouseenter', 'pointerenter']) {
         win.addEventListener(ev, e => {
           if (isActive('mouseleave') && (isDocOrWinTarget(e.target) || e.relatedTarget === null)) {
             block(e);
