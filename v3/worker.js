@@ -121,6 +121,7 @@ const MAIN_SCRIPTS = [
   'data/inject/main/idle.js',
   'data/inject/main/fullscreen.js',
   'data/inject/main/media.js',
+  'data/inject/main/worker-timers.js',
   'data/inject/main/timers.js',
   'data/inject/main/events.js',
   'data/inject/main.js'

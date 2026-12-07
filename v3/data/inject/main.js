@@ -19,7 +19,8 @@
       aggressive: true,
       lifecycle: true,
       wakelock: true,
-      pip: true
+      pip: true,
+      timers: false
     };
 
     const isActive = (key = null) => prefs.enabled && (key === null || Boolean(prefs[key]));
@@ -32,6 +33,7 @@
 
     const patchedRealms = new WeakSet();
     const prefsCallbacks = new Set();
+    let prefsReady = false; // false until isolated.js has delivered the stored prefs
 
     const onPrefsUpdate = () => {
       for (const cb of prefsCallbacks) {
@@ -59,6 +61,7 @@
       port.onmessage = msg => {
         if (msg.data && msg.data.type === 'prefs' && msg.data.prefs) {
           Object.assign(prefs, msg.data.prefs);
+          prefsReady = true;
           onPrefsUpdate();
         }
       };
@@ -151,6 +154,56 @@
         return orig;
       };
 
+      /* Wraps an on<event> handler property so the page handler is skipped when
+         shouldSuppress(e) is true; the getter still returns the page's own function */
+      const wrapOnEventSetter = (proto, prop, shouldSuppress) => {
+        if (!proto) {
+          return;
+        }
+        const origDesc = Object.getOwnPropertyDescriptor(proto, prop);
+        if (!origDesc || !origDesc.configurable) {
+          return;
+        }
+        const handlerMap = new WeakMap();
+        const getter = function() {
+          const val = origDesc.get ? origDesc.get.call(this) : null;
+          return (val && handlerMap.get(val)) || val;
+        };
+        const setter = function(fn) {
+          if (typeof fn !== 'function') {
+            return origDesc.set ? origDesc.set.call(this, fn) : undefined;
+          }
+          const wrapped = function(e) {
+            if (shouldSuppress(e)) {
+              return;
+            }
+            return fn.call(this, e);
+          };
+          handlerMap.set(wrapped, fn);
+          return origDesc.set ? origDesc.set.call(this, wrapped) : undefined;
+        };
+        registerNative(getter, origDesc.get, `get ${prop}`);
+        registerNative(setter, origDesc.set, `set ${prop}`);
+        try {
+          Object.defineProperty(proto, prop, {
+            enumerable: origDesc.enumerable,
+            configurable: true,
+            get: getter,
+            set: setter
+          });
+        }
+        catch (e) {}
+      };
+
+      /* Events dispatched on objects outside the DOM tree (AudioContext, XRSession, ...)
+         never pass the window capture blockers; events.js consults these rules in
+         addEventListener, and the on<type> property is wrapped here */
+      const targetRules = [];
+      const suppressTargetEvent = (proto, type, check) => {
+        targetRules.push({ proto, type, check });
+        wrapOnEventSetter(proto, 'on' + type, check);
+      };
+
       /* Save original descriptors before patching */
       const origVisState = Object.getOwnPropertyDescriptor(Doc.prototype, 'visibilityState');
       const origHidden = Object.getOwnPropertyDescriptor(Doc.prototype, 'hidden');
@@ -190,9 +243,14 @@
         Doc,
         INSTALLED,
         isActive,
+        prefsReady: () => prefsReady,
         block,
         prefsCallbacks,
         registerNative,
+        nativeSetTimeout: win.setTimeout, // captured before worker-timers.js or the page replace it
+        wrapOnEventSetter,
+        targetRules,
+        suppressTargetEvent,
         defineProtoGetter,
         wrapProtoMethod,
         realHidden,

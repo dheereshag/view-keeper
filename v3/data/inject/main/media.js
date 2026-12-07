@@ -12,7 +12,8 @@
         defineProtoGetter,
         wrapProtoMethod,
         realHidden,
-        beforeVisibilityBlock
+        beforeVisibilityBlock,
+        suppressTargetEvent
       } = ctx;
 
       /* Category G: PiP, WakeLock, AudioContext, MediaSession, XRSession */
@@ -157,11 +158,7 @@
             return origState.get ? origState.get.call(this) : 'running';
           }, 'state');
         }
-        win.addEventListener('statechange', e => {
-          if (isActive('aggressive') && realHidden() && e.target instanceof win.BaseAudioContext) {
-            block(e);
-          }
-        }, true);
+        suppressTargetEvent(win.BaseAudioContext.prototype, 'statechange', () => isActive('aggressive') && realHidden());
       }
 
       if (win.MediaSession && win.MediaSession.prototype) {
@@ -186,6 +183,7 @@
             return origXrVis.get ? origXrVis.get.call(this) : 'visible';
           }, 'visibilityState');
         }
+        suppressTargetEvent(win.XRSession.prototype, 'visibilitychange', () => isActive('aggressive') && realHidden());
       }
     });
   }

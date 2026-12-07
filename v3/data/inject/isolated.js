@@ -21,6 +21,7 @@
     lifecycle: true,
     wakelock: true,
     pip: true,
+    timers: false,
     policies: null
   };
 
@@ -36,7 +37,8 @@
     'aggressive',
     'lifecycle',
     'wakelock',
-    'pip'
+    'pip',
+    'timers'
   ];
 
   const notifyIcon = () => {

@@ -35,6 +35,7 @@ const MAIN_SCRIPTS = [
   'data/inject/main/idle.js',
   'data/inject/main/fullscreen.js',
   'data/inject/main/media.js',
+  'data/inject/main/worker-timers.js',
   'data/inject/main/timers.js',
   'data/inject/main/events.js',
   'data/inject/main.js'
@@ -362,6 +363,8 @@ function createMainEnv(options = {}) {
     },
     setTimeout,
     clearTimeout,
+    setInterval,
+    clearInterval,
     MessageChannel: UnrefMessageChannel,
     matchMedia: query => ({ media: query, matches: false }),
     requestAnimationFrame: cb => {
@@ -838,7 +841,7 @@ test('options/index.js: empty host list filtering and policies plain-object vali
 
   for (const id of [
     'aggressive', 'blur', 'focus', 'redirect', 'visibility', 'pointercapture',
-    'fullscreen', 'lifecycle', 'wakelock', 'pip', 'mouseleave', 'mouseout',
+    'fullscreen', 'lifecycle', 'wakelock', 'pip', 'timers', 'mouseleave', 'mouseout',
     'log', 'faqs', 'badge', 'reload', 'all-sites'
   ]) {
     makeEl(id, { checked: true });
@@ -1572,7 +1575,7 @@ function createOptionsEnv({ omit = [], validate = () => '' } = {}) {
   };
   const ids = [
     'aggressive', 'blur', 'focus', 'redirect', 'visibility', 'pointercapture',
-    'fullscreen', 'lifecycle', 'wakelock', 'pip', 'mouseleave', 'mouseout',
+    'fullscreen', 'lifecycle', 'wakelock', 'pip', 'timers', 'mouseleave', 'mouseout',
     'log', 'badge', 'reload', 'all-sites', 'hosts', 'policies', 'toast', 'save',
     'redirect-container', 'reset', 'test', 'support', 'report'
   ];
@@ -1751,4 +1754,311 @@ test('timers.js: rAF callbacks queued while hidden run together with one timesta
   await delay(25);
   assert.equal(stamps.length, 3);
   assert.equal(new Set(stamps).size, 1);
+});
+
+/* ------------------------------------------------------------------ */
+/* Event coverage: element focus, mouseover, non-DOM targets, timers   */
+/* ------------------------------------------------------------------ */
+
+test('focus.js: element blur/focusout caused by the window losing focus are blocked', () => {
+  const { context, realState } = createMainEnv();
+  const input = { tagName: 'INPUT' };
+  realState.hasFocus = false;
+  for (const type of ['blur', 'focusout']) {
+    const ev = makeEvent(type, { target: input, relatedTarget: null });
+    context.dispatchEvent(ev);
+    assert.equal(ev.defaultPrevented, true, `${type} on the element`);
+  }
+});
+
+test('focus.js: element focus/focusin caused by the window regaining focus are blocked', async () => {
+  const { context, realState } = createMainEnv();
+  const vmWin = vm.runInContext('window', context);
+  const input = { tagName: 'INPUT' };
+
+  realState.hasFocus = false;
+  context.dispatchEvent(makeEvent('blur', { target: vmWin }));
+  realState.hasFocus = true;
+  context.dispatchEvent(makeEvent('focus', { target: vmWin }));
+  for (const type of ['focus', 'focusin']) {
+    const ev = makeEvent(type, { target: input, relatedTarget: null });
+    context.dispatchEvent(ev);
+    assert.equal(ev.defaultPrevented, true, `${type} on regain`);
+  }
+
+  await delay(5);
+  const later = makeEvent('focus', { target: input, relatedTarget: null });
+  context.dispatchEvent(later);
+  assert.equal(later.defaultPrevented, false, 'a later first focus in the page passes');
+});
+
+test('focus.js: in-page focus moves are not blocked', () => {
+  const { context } = createMainEnv();
+  const a = { tagName: 'INPUT' };
+  const b = { tagName: 'INPUT' };
+  for (const [type, target, relatedTarget] of [
+    ['blur', a, b], ['focusout', a, b], ['focus', b, a], ['focusin', b, a], ['focus', a, null]
+  ]) {
+    const ev = makeEvent(type, { target, relatedTarget });
+    context.dispatchEvent(ev);
+    assert.equal(ev.defaultPrevented, false, `${type} relatedTarget=${relatedTarget && 'el'}`);
+  }
+});
+
+test('mouse.js: mouseover/pointerover re-entering the window after leaving it are blocked', () => {
+  const { context } = createMainEnv();
+  const el = { tagName: 'DIV' };
+  for (const [outType, overType] of [['mouseout', 'mouseover'], ['pointerout', 'pointerover']]) {
+    context.dispatchEvent(makeEvent(outType, { target: el, relatedTarget: null, pointerType: 'mouse' }));
+    const back = makeEvent(overType, { target: el, relatedTarget: null, pointerType: 'mouse' });
+    context.dispatchEvent(back);
+    assert.equal(back.defaultPrevented, true, `${overType} coming back`);
+    const inside = makeEvent(overType, { target: context.document.body, relatedTarget: el });
+    context.dispatchEvent(inside);
+    assert.equal(inside.defaultPrevented, false, `${overType} inside the page`);
+  }
+});
+
+test('mouse.js: the first hover after load and touch pointers are not blocked', () => {
+  const { context } = createMainEnv();
+  const el = { tagName: 'DIV' };
+  for (const type of ['mouseover', 'pointerover']) {
+    const first = makeEvent(type, { target: el, relatedTarget: null, pointerType: 'mouse' });
+    context.dispatchEvent(first);
+    assert.equal(first.defaultPrevented, false, `first ${type}`);
+  }
+  context.dispatchEvent(makeEvent('pointerout', { target: el, relatedTarget: null, pointerType: 'touch' }));
+  const tap = makeEvent('pointerover', { target: el, relatedTarget: null, pointerType: 'touch' });
+  context.dispatchEvent(tap);
+  assert.equal(tap.defaultPrevented, false, 'touch pointerover');
+});
+
+test('focus.js: focus moving into a child frame and back is not blocked', () => {
+  const { context, realState } = createMainEnv();
+  const vmWin = vm.runInContext('window', context);
+  const input = { tagName: 'INPUT' };
+  realState.hasFocus = true; // the focused frame is a descendant, so the document keeps focus
+  context.dispatchEvent(makeEvent('blur', { target: vmWin }));
+  const out = makeEvent('blur', { target: input, relatedTarget: null });
+  context.dispatchEvent(out);
+  assert.equal(out.defaultPrevented, false, 'element blur when clicking into an iframe');
+  context.dispatchEvent(makeEvent('focus', { target: vmWin }));
+  const back = makeEvent('focus', { target: input, relatedTarget: null });
+  context.dispatchEvent(back);
+  assert.equal(back.defaultPrevented, false, 'element focus when coming back from the iframe');
+});
+
+/* captures what reaches the native EventTarget.prototype.addEventListener */
+const createCapturingEnv = (options = {}) => {
+  const added = [];
+  const env = createMainEnv({
+    ...options,
+    onProtoAddEventListener(type, fn) {
+      added.push({ self: this, type, fn });
+    }
+  });
+  const add = (target, type, listener) => {
+    env.context.EventTarget.prototype.addEventListener.call(target, type, listener);
+    return added.filter(a => a.self === target && a.type === type).at(-1).fn;
+  };
+  return { ...env, add };
+};
+
+test('media.js: AudioContext statechange listeners are suppressed while hidden', () => {
+  const { context, realState, add } = createCapturingEnv();
+  const ac = Object.create(context.BaseAudioContext.prototype);
+  let calls = 0;
+  const fn = add(ac, 'statechange', () => calls++);
+  assert.notEqual(fn, undefined);
+  fn.call(ac, makeEvent('statechange'));
+  assert.equal(calls, 1, 'visible: delivered');
+  realState.hidden = true;
+  fn.call(ac, makeEvent('statechange'));
+  assert.equal(calls, 1, 'hidden: suppressed');
+});
+
+test('media.js: onstatechange handler is suppressed while hidden', () => {
+  const { context, realState } = createMainEnv({
+    setupContext(ctx) {
+      Object.defineProperty(ctx.BaseAudioContext.prototype, 'onstatechange', {
+        configurable: true,
+        enumerable: true,
+        get() { return this._h || null; },
+        set(v) { this._h = v; }
+      });
+    }
+  });
+  const ac = Object.create(context.BaseAudioContext.prototype);
+  let calls = 0;
+  const handler = () => calls++;
+  ac.onstatechange = handler;
+  assert.equal(ac.onstatechange, handler, 'getter returns the page handler');
+  realState.hidden = true;
+  ac._h(makeEvent('statechange'));
+  assert.equal(calls, 0);
+  realState.hidden = false;
+  ac._h(makeEvent('statechange'));
+  assert.equal(calls, 1);
+});
+
+test('media.js: XRSession visibilitychange is suppressed while hidden', () => {
+  const { context, realState, add } = createCapturingEnv();
+  const xr = Object.create(context.XRSession.prototype);
+  let calls = 0;
+  const fn = add(xr, 'visibilitychange', () => calls++);
+  realState.hidden = true;
+  fn.call(xr, makeEvent('visibilitychange'));
+  assert.equal(calls, 0);
+});
+
+test('events.js: one listener on document and on an XRSession keeps separate checks', async () => {
+  const { context, realState, add } = createCapturingEnv();
+  await setPrefs(context, { visibility: false });
+  realState.hidden = true;
+  let calls = 0;
+  const listener = () => calls++;
+  const xrFn = add(Object.create(context.XRSession.prototype), 'visibilitychange', listener);
+  const docFn = add(context.document, 'visibilitychange', listener);
+  xrFn(makeEvent('visibilitychange'));
+  assert.equal(calls, 0, 'XRSession: aggressive + hidden -> suppressed');
+  docFn(makeEvent('visibilitychange'));
+  assert.equal(calls, 1, 'document: visibility off -> delivered');
+});
+
+test('events.js: handleEvent object listeners are wrapped too', () => {
+  const { context, add } = createCapturingEnv();
+  let calls = 0;
+  const obj = { handleEvent() { calls++; } };
+  const fn = add(context.document, 'visibilitychange', obj);
+  assert.equal(typeof fn, 'function', 'a wrapper was registered instead of the object');
+  fn(makeEvent('visibilitychange'));
+  assert.equal(calls, 0, 'visibility on -> suppressed');
+});
+
+/* a Worker mock that really runs the worker source in its own vm context */
+const installMockWorker = (ctx, { throwOnCreate = false, errorAsync = false } = {}) => {
+  const stats = { created: 0, sets: [], clears: [] };
+  const blobs = new Map();
+  ctx.Blob = class {
+    constructor(parts) {
+      this.text = parts.join('');
+    }
+  };
+  ctx.URL = {
+    createObjectURL(blob) {
+      const url = 'blob:mock/' + blobs.size;
+      blobs.set(url, blob);
+      return url;
+    },
+    revokeObjectURL() {}
+  };
+  ctx.Worker = class {
+    constructor(url) {
+      if (throwOnCreate) {
+        throw new Error('Refused by Content Security Policy');
+      }
+      stats.created++;
+      stats.instance = this;
+      const self = this;
+      const wctx = {
+        setTimeout: (f, d) => setTimeout(f, d).unref(),
+        setInterval: (f, d) => setInterval(f, d).unref(),
+        clearTimeout,
+        clearInterval,
+        postMessage: data => setImmediate(() => self.onmessage && self.onmessage({ data }))
+      };
+      vm.createContext(wctx);
+      vm.runInContext(blobs.get(url).text, wctx);
+      this._wctx = wctx;
+      if (errorAsync) {
+        setImmediate(() => this.onerror && this.onerror(new Error('worker failed to start')));
+      }
+    }
+    postMessage(msg) {
+      (msg.cmd === 'set' ? stats.sets : stats.clears).push(msg.id);
+      if (!errorAsync) {
+        setImmediate(() => this._wctx.onmessage({ data: msg }));
+      }
+    }
+    terminate() {}
+  };
+  return stats;
+};
+
+test('worker-timers.js: with the option on, timers run through the Worker', async () => {
+  let stats;
+  const { context } = createMainEnv({ setupContext(ctx) { stats = installMockWorker(ctx); } });
+  await setPrefs(context, { timers: true });
+
+  let fired = 0;
+  context.setTimeout(() => fired++, 5);
+  const cancelled = context.setTimeout(() => fired += 100, 5);
+  context.clearTimeout(cancelled);
+  let ticks = 0;
+  const iv = context.setInterval(() => ticks++, 5);
+  await delay(40);
+  context.clearInterval(iv);
+  const ticksAtClear = ticks;
+  await delay(20);
+
+  assert.equal(stats.created, 1);
+  assert.ok(stats.sets.length >= 3);
+  assert.equal(fired, 1);
+  assert.ok(ticksAtClear >= 2, 'interval repeats');
+  assert.equal(ticks, ticksAtClear, 'clearInterval stops it');
+});
+
+test('worker-timers.js: with the option off, no Worker is created', async () => {
+  let stats;
+  const { context } = createMainEnv({ setupContext(ctx) { stats = installMockWorker(ctx); } });
+  await setPrefs(context, { timers: false });
+  let fired = false;
+  context.setTimeout(() => { fired = true; }, 1);
+  await delay(10);
+  assert.equal(fired, true);
+  assert.equal(stats.created, 0);
+});
+
+test('worker-timers.js: intervals created before prefs arrive move to the Worker', async () => {
+  let stats;
+  const { context } = createMainEnv({ setupContext(ctx) { stats = installMockWorker(ctx); } });
+  let ticks = 0;
+  const iv = context.setInterval(() => ticks++, 5);
+  await setPrefs(context, { timers: true });
+  assert.ok(stats.sets.includes(iv), 'the same id is now scheduled in the Worker');
+  await delay(30);
+  context.clearInterval(iv);
+  assert.ok(ticks >= 2);
+  assert.ok(stats.clears.includes(iv));
+});
+
+test('worker-timers.js: falls back to native timers when the Worker cannot be created', async () => {
+  const { context } = createMainEnv({ setupContext(ctx) { installMockWorker(ctx, { throwOnCreate: true }); } });
+  await setPrefs(context, { timers: true });
+  let fired = false;
+  context.setTimeout(() => { fired = true; }, 2);
+  await delay(15);
+  assert.equal(fired, true);
+});
+
+test('worker-timers.js: pending timers are rescheduled natively when the Worker errors', async () => {
+  const { context } = createMainEnv({ setupContext(ctx) { installMockWorker(ctx, { errorAsync: true }); } });
+  await setPrefs(context, { timers: true });
+  let fired = false;
+  context.setTimeout(() => { fired = true; }, 2);
+  await delay(20);
+  assert.equal(fired, true);
+});
+
+test('worker-timers.js: interval ticks queued while the page was busy run once', async () => {
+  let stats;
+  const { context } = createMainEnv({ setupContext(ctx) { stats = installMockWorker(ctx); } });
+  await setPrefs(context, { timers: true });
+  let ticks = 0;
+  const iv = context.setInterval(() => ticks++, 1000);
+  for (let i = 0; i < 3; i++) {
+    stats.instance.onmessage({ data: iv });
+  }
+  context.clearInterval(iv);
+  assert.equal(ticks, 1);
 });

@@ -9,6 +9,7 @@
         registerNative,
         defineProtoGetter,
         wrapProtoMethod,
+        targetRules,
         patchRealm
       } = ctx;
 
@@ -26,6 +27,20 @@
           pagehide: () => isActive('lifecycle')
         };
 
+        /* the suppression check for this target and type, or null */
+        const checkFor = (self, type) => {
+          if ((self === win || self === doc) && SUPPRESSED_EVENTS[type]) {
+            return SUPPRESSED_EVENTS[type];
+          }
+          for (const rule of targetRules) {
+            if (rule.type === type && rule.proto.isPrototypeOf(self)) {
+              return rule.check;
+            }
+          }
+          return null;
+        };
+        const isListener = l => typeof l === 'function' || (l !== null && typeof l === 'object');
+
         wrapProtoMethod(win.EventTarget.prototype, 'addEventListener', {
           apply(target, self, args) {
             const [type, listener, options] = args;
@@ -38,22 +53,24 @@
               }
               catch (e) {}
             }
-            const check = SUPPRESSED_EVENTS[type];
-            if (check && (self === win || self === doc) && typeof listener === 'function') {
-              let byType = listenerWrappers.get(listener);
-              if (!byType) {
-                byType = new Map();
-                listenerWrappers.set(listener, byType);
+            const check = isListener(listener) ? checkFor(self, type) : null;
+            if (check) {
+              /* one wrapper per listener and check, so the same function added for
+                 different types or kinds of target never shares a check */
+              let byCheck = listenerWrappers.get(listener);
+              if (!byCheck) {
+                byCheck = new Map();
+                listenerWrappers.set(listener, byCheck);
               }
-              let wrapped = byType.get(type);
+              let wrapped = byCheck.get(check);
               if (!wrapped) {
                 wrapped = function(e) {
                   if (check()) {
                     return;
                   }
-                  return listener.call(this, e);
+                  return typeof listener === 'function' ? listener.call(this, e) : listener.handleEvent(e);
                 };
-                byType.set(type, wrapped);
+                byCheck.set(check, wrapped);
               }
               return Reflect.apply(target, self, [type, wrapped, options]);
             }
@@ -64,8 +81,9 @@
         wrapProtoMethod(win.EventTarget.prototype, 'removeEventListener', {
           apply(target, self, args) {
             const [type, listener, options] = args;
-            if (SUPPRESSED_EVENTS[type] && (self === win || self === doc) && typeof listener === 'function') {
-              const wrapped = listenerWrappers.get(listener)?.get(type);
+            const check = isListener(listener) ? checkFor(self, type) : null;
+            if (check) {
+              const wrapped = listenerWrappers.get(listener)?.get(check);
               if (wrapped) {
                 return Reflect.apply(target, self, [type, wrapped, options]);
               }

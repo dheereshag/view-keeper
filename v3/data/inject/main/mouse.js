@@ -23,13 +23,32 @@
         }, true);
       }
 
-      for (const ev of ['mouseout', 'pointerout']) {
+      /* the pointer coming back into the window after leaving it; touch pointers always
+         arrive with no related target, and so does the first hover after load */
+      const leftWindow = { mouseover: false, pointerover: false };
+      const fromOutside = e => e.relatedTarget === null && e.pointerType !== 'touch';
+
+      for (const [ev, over] of [['mouseout', 'mouseover'], ['pointerout', 'pointerover']]) {
         win.addEventListener(ev, e => {
+          if (fromOutside(e)) {
+            leftWindow[over] = true;
+          }
           if (
             isActive('mouseout') &&
             (e.relatedTarget === null || e.target === doc || e.target === doc.documentElement || e.target === doc.body)
           ) {
             block(e);
+          }
+        }, true);
+      }
+
+      for (const ev of ['mouseover', 'pointerover']) {
+        win.addEventListener(ev, e => {
+          if (fromOutside(e) && leftWindow[ev]) {
+            leftWindow[ev] = false;
+            if (isActive('mouseout')) {
+              block(e);
+            }
           }
         }, true);
       }

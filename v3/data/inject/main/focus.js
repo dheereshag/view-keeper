@@ -4,13 +4,13 @@
     reg.patchers.push(ctx => {
       const {
         win,
-        doc,
         Doc,
         isActive,
         block,
-        registerNative,
         defineProtoGetter,
         wrapProtoMethod,
+        wrapOnEventSetter,
+        nativeSetTimeout,
         realHidden,
         realHasFocus,
         isDocOrWinTarget
@@ -31,29 +31,46 @@
         }
       });
 
-      win.addEventListener('focus', e => {
-        if (isActive('focus') && isDocOrWinTarget(e.target)) {
-          block(e);
-        }
-      }, true);
-
+      /* Real window focus state. When the window loses focus, the focused element gets
+         blur/focusout; when it comes back, the element gets focus/focusin right after the
+         window's focus event, by which time document.hasFocus() is already true again.
+         windowFocusLost stays set until the task after the window regains focus. Focus
+         moving into a child frame also blurs the window, but the document keeps focus.
+         Registered before the blockers below, which stop propagation. */
+      let windowFocusLost = false;
+      let focusSeq = 0;
       win.addEventListener('blur', e => {
-        if (isActive('blur') && isDocOrWinTarget(e.target)) {
-          block(e);
+        if (e.target === win) {
+          focusSeq++;
+          windowFocusLost = !realHasFocus();
+        }
+      }, true);
+      win.addEventListener('focus', e => {
+        if (e.target === win) {
+          const seq = ++focusSeq;
+          Reflect.apply(nativeSetTimeout, win, [() => {
+            if (seq === focusSeq) {
+              windowFocusLost = false;
+            }
+          }, 0]);
         }
       }, true);
 
-      win.addEventListener('focusin', e => {
-        if (isActive('focus') && (e.target === win || e.target === doc || (e.relatedTarget === null && !realHasFocus()))) {
-          block(e);
-        }
-      }, true);
+      /* the event is about the window/document, or an element-level side effect of the
+         window losing or regaining focus (no related element inside the page) */
+      const isWindowFocusEvent = e => Boolean(e) && (
+        isDocOrWinTarget(e.target) ||
+        (e.relatedTarget === null && (!realHasFocus() || windowFocusLost))
+      );
 
-      win.addEventListener('focusout', e => {
-        if (isActive('blur') && (e.target === win || e.target === doc || (e.relatedTarget === null && !realHasFocus()))) {
-          block(e);
-        }
-      }, true);
+      const FOCUS_EVENTS = [['focus', 'focus'], ['focusin', 'focus'], ['blur', 'blur'], ['focusout', 'blur']];
+      for (const [type, pref] of FOCUS_EVENTS) {
+        win.addEventListener(type, e => {
+          if (isActive(pref) && isWindowFocusEvent(e)) {
+            block(e);
+          }
+        }, true);
+      }
 
       if (origActiveElement) {
         defineProtoGetter(Doc.prototype, 'activeElement', function() {
@@ -68,51 +85,10 @@
         }, 'activeElement');
       }
 
-      const wrapOnEventSetter = (proto, prop, prefKey, shouldSuppress) => {
-        if (!proto) {
-          return;
-        }
-        const origDesc = Object.getOwnPropertyDescriptor(proto, prop);
-        if (!origDesc || !origDesc.configurable) {
-          return;
-        }
-        const handlerMap = new WeakMap();
-        const getter = function() {
-          const val = origDesc.get ? origDesc.get.call(this) : null;
-          return (val && handlerMap.get(val)) || val;
-        };
-        const setter = function(fn) {
-          if (typeof fn !== 'function') {
-            return origDesc.set ? origDesc.set.call(this, fn) : undefined;
-          }
-          const wrapped = function(e) {
-            if (isActive(prefKey) && shouldSuppress(e)) {
-              return;
-            }
-            return fn.call(this, e);
-          };
-          handlerMap.set(wrapped, fn);
-          return origDesc.set ? origDesc.set.call(this, wrapped) : undefined;
-        };
-        registerNative(getter, origDesc.get, `get ${prop}`);
-        registerNative(setter, origDesc.set, `set ${prop}`);
-        try {
-          Object.defineProperty(proto, prop, {
-            enumerable: origDesc.enumerable,
-            configurable: true,
-            get: getter,
-            set: setter
-          });
-        }
-        catch (e) {}
-      };
-
-      const focusSuppress = e => e && (e.target === win || e.target === doc || (e.relatedTarget === null && !realHasFocus()));
       for (const proto of [win.Window?.prototype, win, Doc.prototype]) {
-        wrapOnEventSetter(proto, 'onblur', 'blur', focusSuppress);
-        wrapOnEventSetter(proto, 'onfocus', 'focus', focusSuppress);
-        wrapOnEventSetter(proto, 'onfocusin', 'focus', focusSuppress);
-        wrapOnEventSetter(proto, 'onfocusout', 'blur', focusSuppress);
+        for (const [type, pref] of FOCUS_EVENTS) {
+          wrapOnEventSetter(proto, 'on' + type, e => isActive(pref) && isWindowFocusEvent(e));
+        }
       }
     });
   }

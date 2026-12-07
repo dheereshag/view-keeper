@@ -33,6 +33,8 @@
       <input type="checkbox" id="wakelock">
       <label for="pip">Prevent Picture-in-Picture state detection when hidden</label>
       <input type="checkbox" id="pip">
+      <label for="timers">Keep timers at full speed when the page is hidden (experimental)</label>
+      <input type="checkbox" id="timers">
       <div id="redirect-container">
         <label for="redirect">Block JS redirection when page is hidden</label>
         <input type="checkbox" id="redirect">
@@ -59,7 +61,7 @@
     <label for="all-sites">Enable on all websites (adds the "*" wildcard to the list). Selecting this check box adds the wildcard; clearing it removes the wildcard.</label>
   </div>
   <h2>Policies</h2>
-  <p id="policies-description">A JSON object to prevent blocking of some events that conflict with particular hostnames. Each hostname maps to a list of: blur, focus, redirect, mouseleave, mouseout, visibility, pointercapture, fullscreen, aggressive, lifecycle, wakelock, pip. Example: {"docs.google.com": ["blur"]}</p>
+  <p id="policies-description">A JSON object to prevent blocking of some events that conflict with particular hostnames. Each hostname maps to a list of: blur, focus, redirect, mouseleave, mouseout, visibility, pointercapture, fullscreen, aggressive, lifecycle, wakelock, pip, timers. Example: {"docs.google.com": ["blur"]}</p>
   <textarea id="policies" rows="10" placeholder='{
   "docs.google.com": ["blur"]
 }' aria-describedby="policies-description"></textarea>
