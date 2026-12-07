@@ -1,0 +1,26 @@
+# OS
+.DS_Store
+Thumbs.db
+
+# Editors
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# Packages & Builds
+*.zip
+*.crx
+*.xpi
+*.pem
+dist/
+build/
+
+# Dependencies & Logs
+node_modules/
+npm-debug.log*
+*.log
+
+# Environment
+.env
+.env.*
