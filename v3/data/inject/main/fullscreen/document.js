@@ -9,13 +9,11 @@
         isActive,
         block,
         prefsCallbacks,
-        registerNative,
         defineProtoGetter,
-        wrapProtoMethod,
         realHidden
       } = ctx;
 
-      /* Category F: Fullscreen */
+      /* Category F1: Fullscreen Document Properties & Events */
       const origFsEl = Object.getOwnPropertyDescriptor(Doc.prototype, 'fullscreenElement') ||
         Object.getOwnPropertyDescriptor(Doc.prototype, 'webkitFullscreenElement') ||
         Object.getOwnPropertyDescriptor(Doc.prototype, 'mozFullScreenElement') ||
@@ -33,6 +31,10 @@
 
       const isFullscreenSpoofed = () => isActive('fullscreen') && realHidden();
       const isFullscreenActiveSpoof = () => isFullscreenSpoofed() && Boolean(recordedFsElement);
+      ctx.fullscreen = {
+        isSpoofed: isFullscreenSpoofed,
+        isActiveSpoof: isFullscreenActiveSpoof
+      };
 
       const fsElGetter = function() {
         if (!(this instanceof Doc)) {
@@ -123,87 +125,6 @@
       };
       syncFullscreen();
       prefsCallbacks.add(syncFullscreen);
-
-      if (typeof win.matchMedia === 'function') {
-        const origMatchMedia = win.matchMedia;
-        const matchMediaProxy = new Proxy(origMatchMedia, {
-          apply(target, self, args) {
-            const mql = Reflect.apply(target, self, args);
-            if (
-              isFullscreenActiveSpoof() &&
-              typeof args[0] === 'string' &&
-              /\(\s*display-mode\s*:\s*fullscreen\s*\)/i.test(args[0]) &&
-              mql
-            ) {
-              return new Proxy(mql, {
-                get(t, prop) {
-                  if (prop === 'matches') {
-                    return true;
-                  }
-                  const val = Reflect.get(t, prop, t);
-                  return typeof val === 'function' ? val.bind(t) : val;
-                },
-                /* the default trap would call native setters with the proxy as receiver */
-                set(t, prop, value) {
-                  return Reflect.set(t, prop, value, t);
-                }
-              });
-            }
-            return mql;
-          }
-        });
-        registerNative(matchMediaProxy, origMatchMedia, 'matchMedia');
-        win.matchMedia = matchMediaProxy;
-      }
-
-      win.addEventListener('resize', e => {
-        if (isFullscreenActiveSpoof()) {
-          block(e);
-        }
-      }, true);
-      if (win.visualViewport && typeof win.visualViewport.addEventListener === 'function') {
-        win.visualViewport.addEventListener('resize', e => {
-          if (isFullscreenActiveSpoof()) {
-            block(e);
-          }
-        }, true);
-      }
-
-      for (const ev of ['screenschange', 'currentscreenchange']) {
-        win.addEventListener(ev, e => {
-          if (isFullscreenActiveSpoof()) {
-            block(e);
-          }
-        }, true);
-      }
-      if (win.screen && typeof win.screen.addEventListener === 'function') {
-        for (const ev of ['change', 'screenschange', 'currentscreenchange']) {
-          win.screen.addEventListener(ev, e => {
-            if (isFullscreenActiveSpoof()) {
-              block(e);
-            }
-          }, true);
-        }
-      }
-
-      if (win.Keyboard && win.Keyboard.prototype) {
-        wrapProtoMethod(win.Keyboard.prototype, 'lock', {
-          apply(target, self, args) {
-            if (isFullscreenActiveSpoof()) {
-              return Promise.resolve();
-            }
-            return Reflect.apply(target, self, args);
-          }
-        });
-        wrapProtoMethod(win.Keyboard.prototype, 'unlock', {
-          apply(target, self, args) {
-            if (isFullscreenActiveSpoof()) {
-              return undefined;
-            }
-            return Reflect.apply(target, self, args);
-          }
-        });
-      }
     });
   }
 }

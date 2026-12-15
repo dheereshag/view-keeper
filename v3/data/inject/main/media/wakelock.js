@@ -4,63 +4,15 @@
     reg.patchers.push(ctx => {
       const {
         win,
-        doc,
-        Doc,
         isActive,
         block,
         registerNative,
-        defineProtoGetter,
         wrapProtoMethod,
         realHidden,
-        beforeVisibilityBlock,
-        suppressTargetEvent
+        beforeVisibilityBlock
       } = ctx;
 
-      /* Category G: PiP, WakeLock, AudioContext, MediaSession, XRSession */
-      {
-        const origPipEl = Object.getOwnPropertyDescriptor(Doc.prototype, 'pictureInPictureElement');
-        let lastPipElement = null;
-        const readRealPip = () => {
-          try {
-            return origPipEl && origPipEl.get ? origPipEl.get.call(doc) : null;
-          }
-          catch (e) {
-            return null;
-          }
-        };
-
-        if (origPipEl) {
-          defineProtoGetter(Doc.prototype, 'pictureInPictureElement', function() {
-            if (!(this instanceof Doc)) {
-              throw new TypeError('Illegal invocation');
-            }
-            if (isActive('pip') && realHidden()) {
-              return lastPipElement;
-            }
-            return readRealPip();
-          }, 'pictureInPictureElement');
-        }
-
-        for (const ev of ['enterpictureinpicture', 'leavepictureinpicture', 'webkitpresentationmodechanged']) {
-          win.addEventListener(ev, e => {
-            if (!realHidden()) {
-              lastPipElement = readRealPip();
-            }
-            else if (isActive('pip')) {
-              block(e);
-            }
-          }, true);
-        }
-
-        if (win.documentPictureInPicture && typeof win.documentPictureInPicture.addEventListener === 'function') {
-          win.documentPictureInPicture.addEventListener('enter', e => {
-            if (isActive('pip') && realHidden()) {
-              block(e);
-            }
-          }, true);
-        }
-      }
-
+      /* Category G2: Screen Wake Lock API */
       /* one record per page-held lock; record.sentinel is the live (possibly re-acquired) sentinel */
       const wakeLockRecords = new Set();
       let origWakeLockRequest = null;
@@ -146,44 +98,6 @@
             });
           }
         });
-      }
-
-      if (win.BaseAudioContext && win.BaseAudioContext.prototype) {
-        const origState = Object.getOwnPropertyDescriptor(win.BaseAudioContext.prototype, 'state');
-        if (origState) {
-          defineProtoGetter(win.BaseAudioContext.prototype, 'state', function() {
-            if (isActive('aggressive') && realHidden()) {
-              return 'running';
-            }
-            return origState.get ? origState.get.call(this) : 'running';
-          }, 'state');
-        }
-        suppressTargetEvent(win.BaseAudioContext.prototype, 'statechange', () => isActive('aggressive') && realHidden());
-      }
-
-      if (win.MediaSession && win.MediaSession.prototype) {
-        const origPlayback = Object.getOwnPropertyDescriptor(win.MediaSession.prototype, 'playbackState');
-        if (origPlayback) {
-          defineProtoGetter(win.MediaSession.prototype, 'playbackState', function() {
-            if (isActive('aggressive') && realHidden()) {
-              return 'playing';
-            }
-            return origPlayback.get ? origPlayback.get.call(this) : 'none';
-          }, 'playbackState');
-        }
-      }
-
-      if (win.XRSession && win.XRSession.prototype) {
-        const origXrVis = Object.getOwnPropertyDescriptor(win.XRSession.prototype, 'visibilityState');
-        if (origXrVis) {
-          defineProtoGetter(win.XRSession.prototype, 'visibilityState', function() {
-            if (isActive('aggressive') && realHidden()) {
-              return 'visible';
-            }
-            return origXrVis.get ? origXrVis.get.call(this) : 'visible';
-          }, 'visibilityState');
-        }
-        suppressTargetEvent(win.XRSession.prototype, 'visibilitychange', () => isActive('aggressive') && realHidden());
       }
     });
   }

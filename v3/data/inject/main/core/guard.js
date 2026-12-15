@@ -25,6 +25,7 @@
     globalThis[REG] = {
       INSTALLED,
       patchers: [],
+      core: {},
       frameMode
     };
   }

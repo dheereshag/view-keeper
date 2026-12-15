@@ -2,20 +2,9 @@
   const reg = globalThis[Symbol.for('__lwys_ctv_reg__')];
   if (reg) {
     reg.patchers.push(ctx => {
-      const {
-        win,
-        frameMode,
-        isActive,
-        prefsReady,
-        prefsCallbacks,
-        wrapProtoMethod
-      } = ctx;
+      const { win, isActive } = ctx;
 
-      /* Category J (opt-in "timers"): Chrome throttles timers in hidden tabs to once per
-         second, later once per minute. Dedicated workers are not throttled, so while the
-         option is on, function timers are scheduled in a small worker that posts ticks back.
-         If the worker cannot start (CSP worker-src, Trusted Types, ...) everything falls
-         back to the native timers. */
+      /* Category J1: Worker Timer Engine */
       if (typeof win.Worker !== 'function' || typeof win.Blob !== 'function' || typeof win.URL?.createObjectURL !== 'function') {
         return;
       }
@@ -38,10 +27,9 @@ onmessage = ({data: d}) => {
 
       /* id -> { cb, args, delay, repeat, inWorker, nativeId, last } */
       const records = new Map();
-      let nextId = 1e9; // far from the native ids
       let worker = null;
       let failed = false;
-      let native; // { setTimeout, setInterval, clearTimeout, clearInterval }
+      let native = null; // { setTimeout, setInterval, clearTimeout, clearInterval }
       const perf = win.performance;
       const now = () => perf.now(); // monotonic, unlike Date.now()
 
@@ -126,56 +114,14 @@ onmessage = ({data: d}) => {
         }
       };
 
-      /* intervals made before the prefs arrive are tracked too, so a page-load
-         setInterval can still move to the worker once "timers" turns out to be on */
-      const setter = repeat => ({
-        apply(target, self, args) {
-          if (
-            typeof args[0] !== 'function' ||
-            !(isActive('timers') || (!frameMode && repeat && !prefsReady()))
-          ) {
-            return Reflect.apply(target, self, args);
-          }
-          const [cb, delay, ...rest] = args;
-          const id = nextId++;
-          const record = { cb, args: rest, delay: Number(delay) || 0, repeat, inWorker: false, nativeId: null, last: -Infinity };
-          records.set(id, record);
-          place(id, record);
-          return id;
+      ctx.workerTimers = {
+        records,
+        useWorker,
+        place,
+        unplace,
+        setNative: n => {
+          native = n;
         }
-      });
-
-      const clearer = {
-        apply(target, self, args) {
-          const record = records.get(args[0]);
-          if (record) {
-            records.delete(args[0]);
-            unplace(args[0], record);
-            return undefined;
-          }
-          return Reflect.apply(target, self, args);
-        }
-      };
-
-      /* move tracked timers between the worker and native timers when the option changes */
-      prefsCallbacks.add(() => {
-        if (records.size === 0) {
-          return;
-        }
-        const toWorker = useWorker();
-        for (const [id, record] of records) {
-          if (record.inWorker !== toWorker) {
-            unplace(id, record);
-            place(id, record);
-          }
-        }
-      });
-
-      native = {
-        setTimeout: wrapProtoMethod(win, 'setTimeout', setter(false)),
-        setInterval: wrapProtoMethod(win, 'setInterval', setter(true)),
-        clearTimeout: wrapProtoMethod(win, 'clearTimeout', clearer),
-        clearInterval: wrapProtoMethod(win, 'clearInterval', clearer)
       };
     });
   }
