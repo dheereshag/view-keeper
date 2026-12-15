@@ -76,3 +76,51 @@ test('fullscreen.js: setting onchange on a spoofed MediaQueryList does not throw
   mql.onchange = fn;
   assert.equal(handler, fn);
 });
+
+test('fullscreen.js: keeps fullscreen spoofed when exiting via Escape while visible until page calls exitFullscreen()', async () => {
+  let width = 1280;
+  const { context, realState } = createMainEnv({
+    setupContext(ctx) {
+      Object.defineProperty(ctx, 'outerWidth', {
+        configurable: true,
+        enumerable: true,
+        get() { return width; }
+      });
+    }
+  });
+  await setPrefs(context, { fullscreen: true });
+
+  const el = { tagName: 'VIDEO' };
+  width = 1920;
+  realState.fullscreenElement = el;
+  context.dispatchEvent(makeEvent('resize', { target: context.window }));
+  context.dispatchEvent(makeEvent('fullscreenchange', { target: context.document }));
+  assert.equal(context.document.fullscreenElement, el);
+
+  // User presses Escape while tab stays visible
+  const escDown = makeEvent('keydown', { key: 'Escape', code: 'Escape', target: context.document.body });
+  context.dispatchEvent(escDown);
+  assert.equal(escDown._stopImmediate, true, 'Escape keydown hidden from page');
+  assert.equal(escDown.defaultPrevented, false, 'Escape default action not prevented');
+
+  // Chrome exits fullscreen and shrinks viewport
+  realState.fullscreenElement = null;
+  width = 1280;
+  const resizeEv = makeEvent('resize', { target: context.window });
+  context.dispatchEvent(resizeEv);
+  const fsExitEv = makeEvent('fullscreenchange', { target: context.document });
+  context.dispatchEvent(fsExitEv);
+
+  assert.equal(resizeEv.defaultPrevented, true, 'resize blocked after Escape exit');
+  assert.equal(fsExitEv.defaultPrevented, true, 'fullscreenchange blocked after Escape exit');
+  assert.equal(context.document.fullscreenElement, el, 'fullscreenElement remains spoofed');
+  assert.equal(context.document.fullscreen, true);
+  assert.equal(context.matchMedia('(display-mode: fullscreen)').matches, true);
+  assert.equal(context.outerWidth, 1920, 'fullscreen width remains frozen');
+
+  // Page explicitly calls document.exitFullscreen() -> resolves cleanly and restores state
+  await context.document.exitFullscreen();
+  assert.equal(context.document.fullscreenElement, null);
+  assert.equal(context.document.fullscreen, false);
+  assert.equal(context.outerWidth, 1280);
+});

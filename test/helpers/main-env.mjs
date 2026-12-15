@@ -61,6 +61,7 @@ export function createMainEnv(options = {}) {
   const { wakeLock, ...globalClasses } = mocks;
   const context = {
     ...globalClasses,
+    Event: function(type, init = {}) { return makeEvent(type, init); },
     visualViewport,
     screen: screenObj,
     documentPictureInPicture: docPip,

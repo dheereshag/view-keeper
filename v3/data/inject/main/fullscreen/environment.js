@@ -4,9 +4,12 @@
     reg.patchers.push(ctx => {
       const {
         win,
+        Doc,
+        isActive,
         block,
         registerNative,
         wrapProtoMethod,
+        wrapOnEventSetter,
         fullscreen
       } = ctx;
 
@@ -92,6 +95,25 @@
             return Reflect.apply(target, self, args);
           }
         });
+      }
+
+      const isEscapeKey = e => Boolean(e) && (e.key === 'Escape' || e.code === 'Escape');
+      const isEscapeHidden = e => isActive('fullscreen') && isEscapeKey(e) && (
+        Boolean(fullscreen && fullscreen.isActiveSpoof()) ||
+        Boolean(fullscreen && fullscreen.isRealFullscreen && fullscreen.isRealFullscreen())
+      );
+      for (const ev of ['keydown', 'keyup', 'keypress']) {
+        win.addEventListener(ev, e => {
+          if (isEscapeHidden(e)) {
+            e.stopPropagation();
+            e.stopImmediatePropagation();
+          }
+        }, true);
+      }
+      for (const proto of [win.Window?.prototype, win, Doc.prototype, win.HTMLElement?.prototype]) {
+        for (const ev of ['keydown', 'keyup', 'keypress']) {
+          wrapOnEventSetter(proto, 'on' + ev, isEscapeHidden);
+        }
       }
     });
   }

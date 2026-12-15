@@ -56,48 +56,53 @@
         }
       };
       snapshot();
+      ctx.refreshWindowMetrics = () => {
+        if (!realHidden() && !ctx.fullscreen?.isActiveSpoof()) {
+          snapshot();
+        }
+      };
 
       const isWinReceiver = self => self === win || (self != null && self.document === doc);
+      const isGeometrySpoofed = () => (
+        (isActive('aggressive') && realHidden()) ||
+        Boolean(ctx.fullscreen?.isActiveSpoof())
+      );
 
       for (const m of metrics) {
         defineProtoGetter(m.target, m.prop, function() {
           if (!isWinReceiver(this)) {
             return m.origDesc.get ? m.origDesc.get.call(this) : m.origDesc.value;
           }
-          if (isActive('aggressive') && realHidden() && m.prop in lastVisibleMetrics) {
+          if (isGeometrySpoofed() && m.prop in lastVisibleMetrics) {
             return lastVisibleMetrics[m.prop];
           }
           return readMetric(m);
         }, m.prop);
       }
 
-      const isResizeBlocked = () => isActive('aggressive') && realHidden();
-
       beforeVisibilityBlock.push(() => {
-        if (!realHidden()) {
-          snapshot();
-        }
+        ctx.refreshWindowMetrics();
       });
 
       win.addEventListener('resize', e => {
-        if (!realHidden()) {
+        if (!realHidden() && !ctx.fullscreen?.isActiveSpoof()) {
           snapshot();
         }
-        else if (isResizeBlocked()) {
+        else if (isGeometrySpoofed()) {
           block(e);
         }
       }, true);
 
       if (win.visualViewport && typeof win.visualViewport.addEventListener === 'function') {
         win.visualViewport.addEventListener('resize', e => {
-          if (isResizeBlocked()) {
+          if (isGeometrySpoofed()) {
             block(e);
           }
         }, true);
       }
 
       for (const proto of [WinProto, win]) {
-        wrapOnEventSetter(proto, 'onresize', isResizeBlocked);
+        wrapOnEventSetter(proto, 'onresize', isGeometrySpoofed);
       }
     });
   }

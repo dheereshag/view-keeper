@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import vm from 'node:vm';
 import { makeEvent, delay, closeOpenChannels } from '../helpers/events.mjs';
-import { createMainEnv, setPrefs } from '../helpers/main-env.mjs';
+import { createMainEnv, createCapturingEnv, setPrefs } from '../helpers/main-env.mjs';
 
 test.afterEach(closeOpenChannels);
 
@@ -263,6 +263,50 @@ test('clipboard.js: hides clipboard/contextmenu events when enabled without call
   }
   onCopyHandler(makeEvent('copy'));
   assert.equal(onCopyCalls, 1, 'inline oncopy suppressed when clipboard is active');
+
+  // Clipboard keyboard shortcuts stopped without preventDefault; regular keys pass
+  for (const keyInit of [
+    { key: 'c', ctrlKey: true },
+    { key: 'V', metaKey: true },
+    { key: 'x', ctrlKey: true },
+    { key: 'Insert', shiftKey: true }
+  ]) {
+    const kd = makeEvent('keydown', { ...keyInit, target: context.document.body });
+    const ku = makeEvent('keyup', { ...keyInit, target: context.document.body });
+    context.dispatchEvent(kd);
+    context.dispatchEvent(ku);
+    assert.equal(kd._stopImmediate, true, `keydown ${keyInit.key} stopped`);
+    assert.equal(ku._stopImmediate, true, `keyup ${keyInit.key} stopped`);
+    assert.equal(kd.defaultPrevented, false, `keydown ${keyInit.key} preserves native shortcut`);
+  }
+  const regularKey = makeEvent('keydown', { key: 'c', target: context.document.body });
+  context.dispatchEvent(regularKey);
+  assert.equal(regularKey._stopImmediate, false, 'normal typing key passes');
+
+  // beforeinput paste stopped without preventDefault; InputEvent inputType & dataTransfer masked
+  const pasteEv = new context.InputEvent('beforeinput', {
+    inputType: 'insertFromPaste',
+    dataTransfer: { getData: () => 'secret' }
+  });
+  context.dispatchEvent(pasteEv);
+  assert.equal(pasteEv._stopImmediate, true);
+  assert.equal(pasteEv.defaultPrevented, false);
+  assert.equal(pasteEv.inputType, 'insertText');
+  assert.equal(pasteEv.dataTransfer, null);
+
+  const cutEv = new context.InputEvent('input', { inputType: 'deleteByCut' });
+  assert.equal(cutEv.inputType, 'deleteContentBackward');
+
+  // Clipboard.prototype clipboardchange listener is suppressed when clipboard is active
+  const cap = createCapturingEnv();
+  const cb = Object.create(cap.context.Clipboard.prototype);
+  let cbCalls = 0;
+  const wrappedCb = cap.add(cb, 'clipboardchange', () => cbCalls++);
+  wrappedCb.call(cb, makeEvent('clipboardchange'));
+  assert.equal(cbCalls, 1, 'clipboard off -> clipboardchange delivered');
+  await setPrefs(cap.context, { clipboard: true });
+  wrappedCb.call(cb, makeEvent('clipboardchange'));
+  assert.equal(cbCalls, 1, 'clipboard on -> clipboardchange suppressed');
 });
 
 test('inline on* wrappers suppress onmouseleave and onpagehide at document boundaries', () => {

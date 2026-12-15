@@ -10,7 +10,9 @@
         block,
         prefsCallbacks,
         defineProtoGetter,
+        wrapProtoMethod,
         wrapOnEventSetter,
+        nativeSetTimeout,
         realHidden
       } = ctx;
 
@@ -21,6 +23,7 @@
         Object.getOwnPropertyDescriptor(Doc.prototype, 'msFullscreenElement');
 
       let recordedFsElement = null;
+      let pageExiting = false;
       const readRealFsElement = () => {
         try {
           return origFsEl && origFsEl.get ? origFsEl.get.call(doc) : null;
@@ -30,11 +33,14 @@
         }
       };
 
-      const isFullscreenSpoofed = () => isActive('fullscreen') && realHidden();
+      const isFullscreenSpoofed = () => isActive('fullscreen') && (
+        realHidden() || (Boolean(recordedFsElement) && !readRealFsElement())
+      );
       const isFullscreenActiveSpoof = () => isFullscreenSpoofed() && Boolean(recordedFsElement);
       ctx.fullscreen = {
         isSpoofed: isFullscreenSpoofed,
-        isActiveSpoof: isFullscreenActiveSpoof
+        isActiveSpoof: isFullscreenActiveSpoof,
+        isRealFullscreen: () => Boolean(readRealFsElement())
       };
 
       const fsElGetter = function() {
@@ -53,12 +59,20 @@
       const fsElProps = ['fullscreenElement', 'webkitFullscreenElement', 'mozFullScreenElement', 'msFullscreenElement'];
       const fsBoolProps = ['fullscreen', 'webkitIsFullScreen', 'mozFullScreen'];
 
-      /* only record while visible; an exit that happens in the background is hidden */
+      /* record enters and page-initiated exits; background or Escape exits stay hidden */
       const onFsChange = e => {
-        if (!realHidden()) {
-          recordedFsElement = readRealFsElement();
+        const realEl = readRealFsElement();
+        if (realEl) {
+          recordedFsElement = realEl;
+          return;
         }
-        else if (isFullscreenSpoofed()) {
+        if (pageExiting) {
+          recordedFsElement = null;
+          pageExiting = false;
+          ctx.refreshWindowMetrics?.();
+          return;
+        }
+        if (isFullscreenSpoofed()) {
           block(e);
         }
       };
@@ -114,7 +128,64 @@
         }
         savedFsDescriptors.clear();
         recordedFsElement = null;
+        pageExiting = false;
       };
+
+      for (const method of ['exitFullscreen', 'webkitExitFullscreen', 'mozCancelFullScreen', 'msExitFullscreen']) {
+        wrapProtoMethod(Doc.prototype, method, {
+          apply(target, self, args) {
+            if (!(self instanceof Doc) || !isActive('fullscreen')) {
+              return Reflect.apply(target, self, args);
+            }
+            if (recordedFsElement && !readRealFsElement()) {
+              recordedFsElement = null;
+              ctx.refreshWindowMetrics?.();
+              pageExiting = true;
+              try {
+                if (typeof win.Event === 'function') {
+                  doc.dispatchEvent(new win.Event('fullscreenchange', { bubbles: true }));
+                  win.dispatchEvent(new win.Event('resize'));
+                }
+              }
+              catch (e) {}
+              finally {
+                pageExiting = false;
+              }
+              return Promise.resolve();
+            }
+            pageExiting = true;
+            try {
+              const res = Reflect.apply(target, self, args);
+              if (res && typeof res.then === 'function') {
+                return res.then(
+                  val => {
+                    if (!readRealFsElement()) {
+                      recordedFsElement = null;
+                      ctx.refreshWindowMetrics?.();
+                    }
+                    return val;
+                  },
+                  err => {
+                    pageExiting = false;
+                    throw err;
+                  }
+                ).finally(() => {
+                  Reflect.apply(nativeSetTimeout, win, [() => { pageExiting = false; }, 0]);
+                });
+              }
+              if (!readRealFsElement()) {
+                recordedFsElement = null;
+                ctx.refreshWindowMetrics?.();
+              }
+              return res;
+            }
+            catch (err) {
+              pageExiting = false;
+              throw err;
+            }
+          }
+        });
+      }
 
       const syncFullscreen = () => {
         if (isActive('fullscreen')) {

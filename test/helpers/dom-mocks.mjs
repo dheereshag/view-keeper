@@ -41,6 +41,45 @@ export function buildDomMocks(options, realState, state) {
   Document.prototype.hasFocus = function() {
     return realState.hasFocus;
   };
+  Document.prototype.exitFullscreen = function() {
+    if (!realState.fullscreenElement) {
+      return Promise.reject(new TypeError('Document not active'));
+    }
+    realState.fullscreenElement = null;
+    return Promise.resolve();
+  };
+
+  class InputEvent {
+    constructor(type, { inputType = '', dataTransfer = null, ...rest } = {}) {
+      Object.assign(this, makeEvent(type, rest));
+      this._inputType = inputType;
+      this._dataTransfer = dataTransfer;
+    }
+  }
+  Object.defineProperties(InputEvent.prototype, {
+    inputType: {
+      configurable: true,
+      enumerable: true,
+      get() {
+        if (!(this instanceof InputEvent)) {
+          throw new TypeError('Illegal invocation');
+        }
+        return this._inputType;
+      }
+    },
+    dataTransfer: {
+      configurable: true,
+      enumerable: true,
+      get() {
+        if (!(this instanceof InputEvent)) {
+          throw new TypeError('Illegal invocation');
+        }
+        return this._dataTransfer;
+      }
+    }
+  });
+
+  class Clipboard {}
 
   class Performance {}
   Performance.prototype.now = () => Date.now();
@@ -187,7 +226,7 @@ export function buildDomMocks(options, realState, state) {
   };
 
   return {
-    Window, Document, EventTarget, Performance, PerformanceObserver,
+    Window, Document, EventTarget, InputEvent, Clipboard, Performance, PerformanceObserver,
     PerformanceNavigationTiming, IdleDetector, UserActivation, Scheduling,
     Keyboard, BaseAudioContext, MediaSession, XRSession, HTMLVideoElement,
     HTMLIFrameElement, document, wakeLock
