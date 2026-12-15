@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import vm from 'node:vm';
 import { makeEvent, delay, closeOpenChannels } from '../helpers/events.mjs';
-import { createMainEnv } from '../helpers/main-env.mjs';
+import { createMainEnv, setPrefs } from '../helpers/main-env.mjs';
 
 test.afterEach(closeOpenChannels);
 
@@ -228,4 +228,78 @@ test('mouse.js: the first hover after load and touch pointers are not blocked', 
   const tap = makeEvent('pointerover', { target: el, relatedTarget: null, pointerType: 'touch' });
   context.dispatchEvent(tap);
   assert.equal(tap.defaultPrevented, false, 'touch pointerover');
+});
+
+test('clipboard.js: hides clipboard/contextmenu events when enabled without calling preventDefault', async () => {
+  let onCopyHandler = null;
+  let onCopyCalls = 0;
+  const { context } = createMainEnv({
+    setupContext(ctx) {
+      Object.defineProperty(ctx.Document.prototype, 'oncopy', {
+        configurable: true,
+        enumerable: true,
+        get() { return onCopyHandler; },
+        set(fn) { onCopyHandler = fn; }
+      });
+    }
+  });
+  context.document.oncopy = () => onCopyCalls++;
+
+  // Default off -> events propagate normally
+  const offCopy = makeEvent('copy', { target: context.document.body });
+  context.dispatchEvent(offCopy);
+  assert.equal(offCopy._stopImmediate, false);
+  onCopyHandler(offCopy);
+  assert.equal(onCopyCalls, 1);
+
+  // Opt-in on -> propagation stopped so page cannot log/block, defaultPrevented stays false
+  await setPrefs(context, { clipboard: true });
+  for (const type of ['copy', 'cut', 'paste', 'contextmenu', 'selectstart']) {
+    const ev = makeEvent(type, { target: context.document.body });
+    context.dispatchEvent(ev);
+    assert.equal(ev._stopPropagation, true, `${type} stops propagation`);
+    assert.equal(ev._stopImmediate, true, `${type} stops immediate propagation`);
+    assert.equal(ev.defaultPrevented, false, `${type} preserves native default action`);
+  }
+  onCopyHandler(makeEvent('copy'));
+  assert.equal(onCopyCalls, 1, 'inline oncopy suppressed when clipboard is active');
+});
+
+test('inline on* wrappers suppress onmouseleave and onpagehide at document boundaries', () => {
+  let onLeaveHandler = null;
+  let onHideHandler = null;
+  let leaveCalls = 0;
+  let hideCalls = 0;
+
+  const { context } = createMainEnv({
+    setupContext(ctx) {
+      Object.defineProperty(ctx.Document.prototype, 'onmouseleave', {
+        configurable: true,
+        enumerable: true,
+        get() { return onLeaveHandler; },
+        set(fn) { onLeaveHandler = fn; }
+      });
+      Object.defineProperty(ctx, 'onpagehide', {
+        configurable: true,
+        enumerable: true,
+        get() { return onHideHandler; },
+        set(fn) { onHideHandler = fn; }
+      });
+    }
+  });
+
+  const leaveFn = () => leaveCalls++;
+  const hideFn = () => hideCalls++;
+  context.document.onmouseleave = leaveFn;
+  context.onpagehide = hideFn;
+  assert.equal(context.document.onmouseleave, leaveFn);
+  assert.equal(context.onpagehide, hideFn);
+
+  onLeaveHandler(makeEvent('mouseleave', { target: context.document.documentElement, relatedTarget: null }));
+  onHideHandler(makeEvent('pagehide'));
+  assert.equal(leaveCalls, 0);
+  assert.equal(hideCalls, 0);
+
+  onLeaveHandler(makeEvent('mouseleave', { target: { tagName: 'DIV' }, relatedTarget: context.document.body }));
+  assert.equal(leaveCalls, 1, 'inner element mouseleave passes');
 });

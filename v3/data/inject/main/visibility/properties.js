@@ -9,6 +9,7 @@
         isActive,
         block,
         defineProtoGetter,
+        wrapOnEventSetter,
         realHidden,
         beforeVisibilityBlock
       } = ctx;
@@ -89,6 +90,13 @@
             block(e);
           }
         }, true);
+      }
+
+      const isVisBlocked = () => isActive('visibility');
+      for (const proto of [win.Window?.prototype, win, Doc.prototype]) {
+        for (const ev of ['visibilitychange', ...['webkitvisibilitychange', 'mozvisibilitychange', 'msvisibilitychange', 'prerenderingchange']]) {
+          wrapOnEventSetter(proto, 'on' + ev, isVisBlocked);
+        }
       }
     });
   }

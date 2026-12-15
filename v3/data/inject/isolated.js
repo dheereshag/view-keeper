@@ -22,6 +22,7 @@
     wakelock: true,
     pip: true,
     timers: false,
+    clipboard: false,
     network: false,
     iframes: true,
     policies: null,
@@ -42,6 +43,7 @@
     'wakelock',
     'pip',
     'timers',
+    'clipboard',
     'network',
     'iframes'
   ];

@@ -11,6 +11,7 @@ const PREFS = {
   'wakelock': true,
   'pip': true,
   'timers': false,
+  'clipboard': false,
   'network': false,
   'iframes': true,
   'mouseleave': true,
@@ -23,7 +24,7 @@ const PREFS = {
 const POLICY_KEYS = [
   'blur', 'focus', 'redirect', 'mouseleave', 'mouseout', 'visibility',
   'pointercapture', 'fullscreen', 'aggressive', 'lifecycle', 'wakelock', 'pip', 'timers',
-  'network', 'iframes'
+  'clipboard', 'network', 'iframes'
 ];
 
 const $ = id => document.getElementById(id);

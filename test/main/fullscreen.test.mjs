@@ -24,7 +24,7 @@ test('fullscreen.js: fullscreen exit while hidden keeps the recorded element', a
 
 test('fullscreen.js: resize is only blocked while a fullscreen state is being spoofed', async () => {
   const { context, realState } = createMainEnv();
-  await setPrefs(context, { fullscreen: true });
+  await setPrefs(context, { fullscreen: true, aggressive: false });
 
   realState.hidden = true;
   const r1 = makeEvent('resize', { target: context.window });

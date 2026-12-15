@@ -35,6 +35,8 @@
       <input type="checkbox" id="pip">
       <label for="timers">Keep timers at full speed when the page is hidden (experimental)</label>
       <input type="checkbox" id="timers">
+      <label for="clipboard">Hide clipboard, selection &amp; right-click events (copy, cut, paste, contextmenu, selectstart) from pages (experimental)</label>
+      <input type="checkbox" id="clipboard">
       <label for="network">Block requests that send data to other sites (fetch/XHR, beacons, WebSockets) while enabled; scripts, styles, images and fonts still load (experimental)</label>
       <input type="checkbox" id="network">
       <label for="iframes">Also protect embedded iframes from other sites (reload the tab to apply)</label>
@@ -65,7 +67,7 @@
     <label for="all-sites">Enable on all websites (adds the "*" wildcard to the list). Selecting this check box adds the wildcard; clearing it removes the wildcard.</label>
   </div>
   <h2>Policies</h2>
-  <p id="policies-description">A JSON object to prevent blocking of some events that conflict with particular hostnames. Each hostname maps to a list of: blur, focus, redirect, mouseleave, mouseout, visibility, pointercapture, fullscreen, aggressive, lifecycle, wakelock, pip, timers, network, iframes. Example: {"docs.google.com": ["blur"]}</p>
+  <p id="policies-description">A JSON object to prevent blocking of some events that conflict with particular hostnames. Each hostname maps to a list of: blur, focus, redirect, mouseleave, mouseout, visibility, pointercapture, fullscreen, aggressive, lifecycle, wakelock, pip, timers, clipboard, network, iframes. Example: {"docs.google.com": ["blur"]}</p>
   <textarea id="policies" rows="10" placeholder='{
   "docs.google.com": ["blur"]
 }' aria-describedby="policies-description"></textarea>

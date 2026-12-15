@@ -10,6 +10,7 @@
         block,
         prefsCallbacks,
         defineProtoGetter,
+        wrapOnEventSetter,
         realHidden
       } = ctx;
 
@@ -125,6 +126,12 @@
       };
       syncFullscreen();
       prefsCallbacks.add(syncFullscreen);
+
+      for (const proto of [win.Window?.prototype, win, Doc.prototype]) {
+        for (const ev of [...fsEvents, ...fsErrorEvents]) {
+          wrapOnEventSetter(proto, 'on' + ev, isFullscreenSpoofed);
+        }
+      }
     });
   }
 }

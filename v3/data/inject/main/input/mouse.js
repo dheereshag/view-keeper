@@ -9,6 +9,7 @@
         isActive,
         block,
         defineProtoGetter,
+        wrapOnEventSetter,
         realHidden,
         realHasFocus,
         isDocOrWinTarget
@@ -51,6 +52,16 @@
             }
           }
         }, true);
+      }
+
+      const isLeaveBoundary = e => Boolean(e) && isActive('mouseleave') && (isDocOrWinTarget(e.target) || e.relatedTarget === null);
+      const isOutBoundary = e => Boolean(e) && isActive('mouseout') && (e.relatedTarget === null || isDocOrWinTarget(e.target));
+      const isOverBoundary = e => Boolean(e) && isActive('mouseout') && fromOutside(e) && leftWindow.mouseover;
+      for (const proto of [win.Window?.prototype, win, Doc.prototype, win.HTMLElement?.prototype]) {
+        wrapOnEventSetter(proto, 'onmouseleave', isLeaveBoundary);
+        wrapOnEventSetter(proto, 'onmouseenter', isLeaveBoundary);
+        wrapOnEventSetter(proto, 'onmouseout', isOutBoundary);
+        wrapOnEventSetter(proto, 'onmouseover', isOverBoundary);
       }
 
       win.addEventListener('lostpointercapture', e => {

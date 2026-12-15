@@ -5,8 +5,10 @@
       const {
         win,
         doc,
+        Doc,
         isActive,
         block,
+        wrapOnEventSetter,
         realHidden,
         beforeVisibilityBlock
       } = ctx;
@@ -24,6 +26,13 @@
           block(e);
         }
       }, true);
+
+      for (const proto of [win.Window?.prototype, win, Doc.prototype]) {
+        for (const ev of ['freeze', 'resume', 'pagehide']) {
+          wrapOnEventSetter(proto, 'on' + ev, () => isActive('lifecycle'));
+        }
+        wrapOnEventSetter(proto, 'onpageshow', e => isActive('lifecycle') && e?.persisted === true);
+      }
 
       const neutralizeMetaRefresh = () => {
         if (!isActive('redirect') || !realHidden() || !doc.querySelectorAll) {

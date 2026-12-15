@@ -25,7 +25,7 @@ export function createOptionsEnv({ omit = [], validate = () => '' } = {}) {
   };
   const ids = [
     'aggressive', 'blur', 'focus', 'redirect', 'visibility', 'pointercapture',
-    'fullscreen', 'lifecycle', 'wakelock', 'pip', 'timers', 'network', 'iframes', 'mouseleave', 'mouseout',
+    'fullscreen', 'lifecycle', 'wakelock', 'pip', 'timers', 'clipboard', 'network', 'iframes', 'mouseleave', 'mouseout',
     'log', 'badge', 'reload', 'all-sites', 'hosts', 'policies', 'toast', 'save',
     'redirect-container', 'reset', 'test', 'support', 'report'
   ];

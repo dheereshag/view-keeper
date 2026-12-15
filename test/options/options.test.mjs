@@ -27,7 +27,7 @@ test('options/index.js: empty host list filtering and policies plain-object vali
 
   for (const id of [
     'aggressive', 'blur', 'focus', 'redirect', 'visibility', 'pointercapture',
-    'fullscreen', 'lifecycle', 'wakelock', 'pip', 'timers', 'network', 'iframes', 'mouseleave', 'mouseout',
+    'fullscreen', 'lifecycle', 'wakelock', 'pip', 'timers', 'clipboard', 'network', 'iframes', 'mouseleave', 'mouseout',
     'log', 'faqs', 'badge', 'reload', 'all-sites'
   ]) {
     makeEl(id, { checked: true });
@@ -148,13 +148,16 @@ test('options POLICY_KEYS match isolated.js PREF_KEYS', () => {
   assert.deepEqual([...optKeys].sort(), [...isoKeys].sort());
 });
 
-test('options: network defaults off, iframes defaults on, and both are saved', async () => {
+test('options: network and clipboard default off, iframes defaults on, and all save', async () => {
   const env = createOptionsEnv({ omit: ['support', 'report'] });
+  assert.equal(env.state.defaults.clipboard, false);
   assert.equal(env.state.defaults.network, false);
   assert.equal(env.state.defaults.iframes, true);
+  env.el('clipboard').checked = true;
   env.el('network').checked = true;
   env.el('iframes').checked = false;
   await env.save();
+  assert.equal(env.state.saved.clipboard, true);
   assert.equal(env.state.saved.network, true);
   assert.equal(env.state.saved.iframes, false);
 });

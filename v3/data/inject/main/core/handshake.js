@@ -15,7 +15,8 @@
       lifecycle: true,
       wakelock: true,
       pip: true,
-      timers: false
+      timers: false,
+      clipboard: false
     };
 
     /* One-time MessageChannel handshake with isolated.js */
