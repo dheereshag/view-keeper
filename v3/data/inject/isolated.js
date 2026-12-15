@@ -22,7 +22,10 @@
     wakelock: true,
     pip: true,
     timers: false,
-    policies: null
+    network: false,
+    iframes: true,
+    policies: null,
+    hosts: []
   };
 
   const PREF_KEYS = [
@@ -38,8 +41,58 @@
     'lifecycle',
     'wakelock',
     'pip',
-    'timers'
+    'timers',
+    'network',
+    'iframes'
   ];
+
+  /* set by frame-isolated.js: this frame was reached through the 'frames' registration */
+  const frameMode = self.FRAME_MODE === true;
+  delete self.FRAME_MODE;
+
+  /* same rules as matchesHost() in worker.js */
+  const matchesHost = (hostname, entry) => {
+    hostname = hostname.toLowerCase();
+    entry = String(entry).toLowerCase();
+    if (entry === '*' || entry === hostname) {
+      return true;
+    }
+    if (entry.startsWith('*.')) {
+      const domain = entry.slice(2);
+      return hostname === domain || hostname.endsWith('.' + domain);
+    }
+    return false;
+  };
+
+  /* collect every matching policy (exact, case-insensitive, or *.domain wildcard) */
+  const policyFor = (policies, hostname) => {
+    const matched = new Set();
+    if (!hostname) {
+      return matched;
+    }
+    for (const [pattern, list] of Object.entries(policies)) {
+      if (Array.isArray(list) && matchesHost(hostname, pattern)) {
+        for (const key of list) {
+          matched.add(key);
+        }
+      }
+    }
+    return matched;
+  };
+
+  /* the hostname of the top document, read from the frame's ancestor chain */
+  const topHostname = () => {
+    const origins = location.ancestorOrigins;
+    if (!origins || !origins.length) {
+      return '';
+    }
+    try {
+      return new URL(origins[origins.length - 1]).hostname;
+    }
+    catch (e) {
+      return '';
+    }
+  };
 
   const notifyIcon = () => {
     if (window.top === window) {
@@ -50,7 +103,11 @@
     }
   };
 
-  if (self.PROTECTED) {
+  /* the 'frames' registration also matches every top document; only iframes need it */
+  if (frameMode && window.top === window) {
+    // nothing to protect
+  }
+  else if (self.PROTECTED) {
     self.__lwysUpdate?.();
     notifyIcon();
   }
@@ -68,21 +125,34 @@
 
     const update = () => chrome.storage.local.get(DEFAULTS, raw => {
       let hostname = location.hostname;
-      try {
-        hostname = parent.location.hostname;
+      if (frameMode) {
+        hostname = topHostname();
       }
-      catch (e) {}
+      else {
+        try {
+          hostname = parent.location.hostname;
+        }
+        catch (e) {}
+        if (!hostname) {
+          hostname = topHostname();
+        }
+      }
 
       const policies = (raw.policies && typeof raw.policies === 'object' && !Array.isArray(raw.policies))
         ? raw.policies
         : {};
-      const policy = Array.isArray(policies[hostname]) ? policies[hostname] : [];
+      const policy = policyFor(policies, hostname);
 
       const prefs = {
         enabled: Boolean(raw.enabled)
       };
       for (const key of PREF_KEYS) {
-        prefs[key] = policy.includes(key) ? false : Boolean(raw[key]);
+        prefs[key] = policy.has(key) ? false : Boolean(raw[key]);
+      }
+      /* a third-party iframe is protected only while its top site is on the list */
+      if (frameMode) {
+        const hosts = Array.isArray(raw.hosts) ? raw.hosts : [];
+        prefs.enabled = prefs.enabled && prefs.iframes && hostname !== '' && hosts.some(h => matchesHost(hostname, h));
       }
 
       port.postMessage({

@@ -44,7 +44,7 @@
         wrapProtoMethod(win.EventTarget.prototype, 'addEventListener', {
           apply(target, self, args) {
             const [type, listener, options] = args;
-            if (type === 'unload' && (self === win || self === doc)) {
+            if (isActive() && type === 'unload' && (self === win || self === doc)) {
               try {
                 const policy = doc.permissionsPolicy || doc.featurePolicy;
                 if (policy && typeof policy.allowsFeature === 'function' && policy.allowsFeature('unload') === false) {

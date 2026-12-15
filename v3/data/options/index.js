@@ -11,6 +11,8 @@ const PREFS = {
   'wakelock': true,
   'pip': true,
   'timers': false,
+  'network': false,
+  'iframes': true,
   'mouseleave': true,
   'mouseout': true,
   'log': false,
@@ -20,7 +22,8 @@ const PREFS = {
 /* the protections a policy can turn off for a hostname (PREF_KEYS in data/inject/isolated.js) */
 const POLICY_KEYS = [
   'blur', 'focus', 'redirect', 'mouseleave', 'mouseout', 'visibility',
-  'pointercapture', 'fullscreen', 'aggressive', 'lifecycle', 'wakelock', 'pip', 'timers'
+  'pointercapture', 'fullscreen', 'aggressive', 'lifecycle', 'wakelock', 'pip', 'timers',
+  'network', 'iframes'
 ];
 
 const $ = id => document.getElementById(id);

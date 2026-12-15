@@ -841,7 +841,7 @@ test('options/index.js: empty host list filtering and policies plain-object vali
 
   for (const id of [
     'aggressive', 'blur', 'focus', 'redirect', 'visibility', 'pointercapture',
-    'fullscreen', 'lifecycle', 'wakelock', 'pip', 'timers', 'mouseleave', 'mouseout',
+    'fullscreen', 'lifecycle', 'wakelock', 'pip', 'timers', 'network', 'iframes', 'mouseleave', 'mouseout',
     'log', 'faqs', 'badge', 'reload', 'all-sites'
   ]) {
     makeEl(id, { checked: true });
@@ -987,7 +987,8 @@ test('worker.js: activate() dirty-flag re-run and unique validate() IDs', async 
         getManifest: () => ({ homepage_url: 'https://example.com', name: 'Test', version: '0.4.8' })
       },
       windows: { getCurrent() {}, create() {} },
-      management: { getSelf() {} }
+      management: { getSelf() {} },
+      declarativeNetRequest: { updateDynamicRules: () => Promise.resolve() }
     }
   };
   vm.createContext(workerCtx);
@@ -1099,7 +1100,8 @@ test('worker.js: MAIN_SCRIPTS in activate() and applyNow() match test/run.test.m
         getManifest: () => ({ homepage_url: 'https://example.com', name: 'Test', version: '0.4.8' })
       },
       windows: { getCurrent() {}, create() {} },
-      management: { getSelf() {} }
+      management: { getSelf() {} },
+      declarativeNetRequest: { updateDynamicRules: () => Promise.resolve() }
     }
   };
   vm.createContext(workerCtx);
@@ -1401,6 +1403,8 @@ function createWorkerEnv(opts = {}) {
     badges: [],
     created: [],
     exec: [],
+    netRules: [],
+    registered: [],
     listeners: {}
   };
   const listen = name => ({ addListener(fn) { state.listeners[name] = fn; } });
@@ -1423,9 +1427,18 @@ function createWorkerEnv(opts = {}) {
         },
         onChanged: listen('storage')
       },
+      declarativeNetRequest: {
+        updateDynamicRules: arg => {
+          state.netRules.push(JSON.parse(JSON.stringify(arg)));
+          return Promise.resolve();
+        }
+      },
       scripting: {
         unregisterContentScripts: () => Promise.resolve(),
-        registerContentScripts: () => Promise.resolve(),
+        registerContentScripts: scripts => {
+          state.registered.push(JSON.parse(JSON.stringify(scripts)));
+          return Promise.resolve();
+        },
         executeScript: opts.executeScript || (arg => {
           state.exec.push(arg);
           return Promise.resolve(opts.frames);
@@ -1575,7 +1588,7 @@ function createOptionsEnv({ omit = [], validate = () => '' } = {}) {
   };
   const ids = [
     'aggressive', 'blur', 'focus', 'redirect', 'visibility', 'pointercapture',
-    'fullscreen', 'lifecycle', 'wakelock', 'pip', 'timers', 'mouseleave', 'mouseout',
+    'fullscreen', 'lifecycle', 'wakelock', 'pip', 'timers', 'network', 'iframes', 'mouseleave', 'mouseout',
     'log', 'badge', 'reload', 'all-sites', 'hosts', 'policies', 'toast', 'save',
     'redirect-container', 'reset', 'test', 'support', 'report'
   ];
@@ -2061,4 +2074,347 @@ test('worker-timers.js: interval ticks queued while the page was busy run once',
   }
   context.clearInterval(iv);
   assert.equal(ticks, 1);
+});
+
+/* ---------- third-party data requests and third-party iframes ---------- */
+
+const lastOf = list => list[list.length - 1];
+
+const activateWorker = async prefs => {
+  const { ctx, state } = createWorkerEnv({ prefs });
+  vm.runInContext('activate()', ctx);
+  await delay();
+  return state;
+};
+
+test('worker.js: blocks third-party data requests from listed sites', async () => {
+  const state = await activateWorker({ hosts: ['abc.com', '*.x.com', 'x.com'], network: true });
+  const update = lastOf(state.netRules);
+  assert.deepEqual(update.removeRuleIds, [1]);
+  assert.equal(update.addRules.length, 1);
+  const [rule] = update.addRules;
+  assert.deepEqual(rule.action, { type: 'block' });
+  assert.equal(rule.condition.domainType, 'thirdParty');
+  assert.deepEqual(rule.condition.resourceTypes, ['xmlhttprequest', 'ping', 'websocket', 'webtransport']);
+  assert.deepEqual(rule.condition.initiatorDomains, ['abc.com', 'x.com']);
+  assert.equal('excludedInitiatorDomains' in rule.condition, false);
+});
+
+test('worker.js: "*" blocks third-party data requests from every site', async () => {
+  const state = await activateWorker({ hosts: ['*'], network: true });
+  const [rule] = lastOf(state.netRules).addRules;
+  assert.equal('initiatorDomains' in rule.condition, false);
+});
+
+test('worker.js: the network rule is removed when off, disabled or the list is empty', async () => {
+  for (const prefs of [
+    { hosts: ['abc.com'] },
+    { hosts: ['abc.com'], network: false },
+    { hosts: ['abc.com'], network: true, enabled: false },
+    { hosts: [], network: true }
+  ]) {
+    const update = lastOf((await activateWorker(prefs)).netRules);
+    assert.deepEqual(update, { removeRuleIds: [1], addRules: [] }, JSON.stringify(prefs));
+  }
+});
+
+test('worker.js: a "network" policy exempts that site from the network rule', async () => {
+  const state = await activateWorker({
+    hosts: ['abc.com', 'def.com'],
+    network: true,
+    policies: { '*.DEF.COM': ['network'], 'ghi.com': ['blur'] }
+  });
+  const [rule] = lastOf(state.netRules).addRules;
+  assert.deepEqual(rule.condition.excludedInitiatorDomains, ['def.com']);
+});
+
+test('worker.js: DNR handles wildcard "*" policy, invalid hosts, and DNR rejection gracefully', async () => {
+  const starPolicy = await activateWorker({
+    hosts: ['abc.com'],
+    network: true,
+    policies: { '*': ['network'] }
+  });
+  assert.deepEqual(lastOf(starPolicy.netRules), { removeRuleIds: [1], addRules: [] });
+
+  const badHosts = await activateWorker({
+    hosts: ['bad*host', 'a..b'],
+    network: true
+  });
+  assert.deepEqual(lastOf(badHosts.netRules), { removeRuleIds: [1], addRules: [] });
+
+  let calls = 0;
+  const { ctx, state } = createWorkerEnv({
+    prefs: { hosts: ['abc.com'], network: true },
+    chrome: {
+      declarativeNetRequest: {
+        updateDynamicRules(arg) {
+          state.netRules.push(JSON.parse(JSON.stringify(arg)));
+          calls++;
+          if (calls === 1 && arg.addRules.length) {
+            return Promise.reject(new Error('Invalid domain'));
+          }
+          return Promise.resolve();
+        }
+      }
+    }
+  });
+  vm.runInContext('activate()', ctx);
+  await delay();
+  assert.equal(state.netRules.length, 2);
+  assert.deepEqual(lastOf(state.netRules), { removeRuleIds: [1], addRules: [] });
+  assert.equal(state.badges.length, 0, 'DNR error must not paint error badge');
+});
+
+test('worker.js: changing network, iframes or policies re-applies the rules', async () => {
+  const { state } = createWorkerEnv({ prefs: { hosts: ['abc.com'], network: true } });
+  for (const key of ['network', 'iframes', 'policies']) {
+    const before = state.netRules.length;
+    state.listeners.storage({ [key]: { newValue: false } });
+    await delay();
+    assert.equal(state.netRules.length, before + 1, key);
+  }
+});
+
+test('worker.js: third-party iframes get the frame-mode scripts in every frame but listed sites', async () => {
+  const state = await activateWorker({ hosts: ['abc.com', '*.x.com'] });
+  const scripts = lastOf(state.registered);
+  assert.deepEqual(scripts.map(s => s.id), ['main', 'isolated', 'frames', 'frames-isolated']);
+  const frames = scripts.find(s => s.id === 'frames');
+  const framesIso = scripts.find(s => s.id === 'frames-isolated');
+  for (const s of [frames, framesIso]) {
+    assert.deepEqual(s.matches, ['*://*/*']);
+    assert.deepEqual(s.excludeMatches, ['*://abc.com/*', '*://*.x.com/*']);
+    assert.equal(s.allFrames, true);
+    assert.equal(s.matchOriginAsFallback, true);
+    assert.equal(s.runAt, 'document_start');
+  }
+  assert.equal(frames.world, 'MAIN');
+  assert.deepEqual(frames.js, ['data/inject/frame.js', ...MAIN_SCRIPTS]);
+  assert.equal(framesIso.world, 'ISOLATED');
+  assert.deepEqual(framesIso.js, ['data/inject/frame-isolated.js', 'data/inject/isolated.js']);
+});
+
+test('worker.js: no frame-mode scripts with the option off or with "*"', async () => {
+  for (const prefs of [{ hosts: ['abc.com'], iframes: false }, { hosts: ['*'] }]) {
+    const scripts = lastOf((await activateWorker(prefs)).registered);
+    assert.deepEqual(scripts.map(s => s.id), ['main', 'isolated'], JSON.stringify(prefs));
+  }
+});
+
+test('manifest: declares declarativeNetRequestWithHostAccess', () => {
+  const manifest = JSON.parse(readV3('manifest.json'));
+  assert.ok(manifest.permissions.includes('declarativeNetRequestWithHostAccess'));
+});
+
+const frameEnv = ({ isTop }) => createMainEnv({
+  setupContext(context) {
+    if (!isTop) {
+      context.top = {};
+    }
+    vm.runInContext('globalThis[Symbol.for("__lwys_ctv_frame__")] = true', context);
+  }
+});
+
+test('guard.js: frame mode leaves the top document untouched', () => {
+  const { context, realState } = frameEnv({ isTop: true });
+  realState.hidden = true;
+  assert.equal(context.document.visibilityState, 'hidden');
+  assert.equal(context.document.hidden, true);
+  assert.equal(
+    vm.runInContext('Symbol.for("__lwys_ctv_frame__") in globalThis', context),
+    false,
+    'the frame flag must not stay on globalThis'
+  );
+});
+
+test('main.js: a frame-mode iframe is patched but inactive until prefs arrive', () => {
+  const { context, realState } = frameEnv({ isTop: false });
+  realState.hidden = true;
+  assert.equal(context.document.visibilityState, 'hidden');
+  assert.equal(context.document.hidden, true);
+  const getter = Object.getOwnPropertyDescriptor(context.Document.prototype, 'visibilityState').get;
+  assert.equal(getter[Symbol.for('__lwys_ctv_installed__')], true, 'patches are installed');
+});
+
+/* runs isolated.js in frame mode against a main-world env; returns what it did */
+const runFrameIsolated = ({ context, isTop, ancestors, prefs }) => {
+  const sent = [];
+  let posted = 0;
+  const win = context ? context.window : { postMessage() {} };
+  const isoCtx = {
+    self: null,
+    window: {
+      postMessage(...args) {
+        posted++;
+        return win.postMessage(...args);
+      }
+    },
+    location: { hostname: 'widget.com', ancestorOrigins: ancestors },
+    parent: {},
+    MessageChannel: UnrefMessageChannel,
+    URL,
+    crypto: globalThis.crypto,
+    chrome: {
+      storage: {
+        local: { get(defaults, cb) { cb({ ...defaults, ...prefs }); } },
+        onChanged: { addListener() {} }
+      },
+      runtime: {
+        sendMessage(msg) {
+          sent.push(msg);
+          return Promise.resolve();
+        }
+      }
+    }
+  };
+  isoCtx.self = isoCtx;
+  isoCtx.window.top = isTop ? isoCtx.window : {};
+  isoCtx.FRAME_MODE = true;
+  vm.createContext(isoCtx);
+  vm.runInContext(ISOLATED_SRC, isoCtx, { filename: 'v3/data/inject/isolated.js' });
+  return { sent, posted: () => posted, isoCtx };
+};
+
+test('isolated.js: frame mode does nothing in the top document', () => {
+  const { sent, posted, isoCtx } = runFrameIsolated({ isTop: true, ancestors: [], prefs: { hosts: ['*'] } });
+  assert.equal(posted(), 0);
+  assert.deepEqual(sent, []);
+  assert.equal(isoCtx.PROTECTED, undefined);
+  assert.equal(isoCtx.FRAME_MODE, undefined);
+});
+
+test('isolated.js: a third-party iframe of a listed site is protected', async () => {
+  const { context, realState } = frameEnv({ isTop: false });
+  realState.hidden = true;
+  const { sent } = runFrameIsolated({
+    context,
+    isTop: false,
+    ancestors: ['https://inner.example', 'https://www.abc.com'],
+    prefs: { hosts: ['*.abc.com'] }
+  });
+  await delay();
+  assert.equal(context.document.visibilityState, 'visible');
+  assert.equal(context.document.hidden, false);
+  assert.deepEqual(sent, [], 'only the top document paints the badge');
+});
+
+test('isolated.js: a frame-mode iframe stays inactive when its top site is not listed', async () => {
+  const { context, realState } = frameEnv({ isTop: false });
+  realState.hidden = true;
+  runFrameIsolated({
+    context,
+    isTop: false,
+    ancestors: ['https://other.com'],
+    prefs: { hosts: ['abc.com'] }
+  });
+  await delay();
+  assert.equal(context.document.visibilityState, 'hidden');
+});
+
+test('isolated.js: the iframes option and an "iframes" policy turn frame mode off', async () => {
+  for (const prefs of [
+    { hosts: ['abc.com'], iframes: false },
+    { hosts: ['abc.com'], policies: { 'abc.com': ['iframes'] } },
+    { hosts: ['abc.com'], enabled: false }
+  ]) {
+    const { context, realState } = frameEnv({ isTop: false });
+    realState.hidden = true;
+    runFrameIsolated({ context, isTop: false, ancestors: ['https://abc.com'], prefs });
+    await delay();
+    assert.equal(context.document.visibilityState, 'hidden', JSON.stringify(prefs));
+  }
+});
+
+test('options: network defaults off, iframes defaults on, and both are saved', async () => {
+  const env = createOptionsEnv({ omit: ['support', 'report'] });
+  assert.equal(env.state.defaults.network, false);
+  assert.equal(env.state.defaults.iframes, true);
+  env.el('network').checked = true;
+  env.el('iframes').checked = false;
+  await env.save();
+  assert.equal(env.state.saved.network, true);
+  assert.equal(env.state.saved.iframes, false);
+});
+
+test('worker.js: action click toggles only top host and applyNow respects iframes', async () => {
+  const frames = [
+    { frameId: 0, result: { hostname: 'top.com', protected: false } },
+    { frameId: 7, result: { hostname: 'widget.com', protected: false } }
+  ];
+
+  // 1. Enable top.com with iframes: true -> only top.com added, frame 7 gets frameMode
+  const tpEnv = createWorkerEnv({ prefs: { hosts: ['youtube.com'], iframes: true }, frames });
+  tpEnv.state.listeners.click({ id: 2, url: 'https://top.com/' });
+  await delay();
+  assert.deepEqual(lastOf(tpEnv.state.sets).hosts, ['youtube.com', 'top.com']);
+  const directMain = tpEnv.state.exec.find(c => c.world === 'MAIN' && c.files?.includes('data/inject/main.js') && !c.files.includes('data/inject/frame.js'));
+  const frameMain = tpEnv.state.exec.find(c => c.world === 'MAIN' && c.files?.includes('data/inject/frame.js'));
+  assert.deepEqual([...directMain.target.frameIds], [0]);
+  assert.deepEqual([...frameMain.target.frameIds], [7]);
+
+  // 2. Enable top.com with iframes: false -> frame 7 is not injected
+  const noIframeEnv = createWorkerEnv({ prefs: { hosts: [], iframes: false }, frames });
+  noIframeEnv.state.listeners.click({ id: 3, url: 'https://top.com/' });
+  await delay();
+  assert.deepEqual(lastOf(noIframeEnv.state.sets).hosts, ['top.com']);
+  assert.equal(noIframeEnv.state.exec.some(c => c.files?.includes('data/inject/frame.js')), false);
+
+  // 3. Disable top.com -> youtube.com stays in hosts
+  const offFrames = [
+    { frameId: 0, result: { hostname: 'top.com', protected: true } },
+    { frameId: 5, result: { hostname: 'youtube.com', protected: true } }
+  ];
+  const offEnv = createWorkerEnv({ prefs: { hosts: ['top.com', 'youtube.com'], iframes: true }, frames: offFrames });
+  offEnv.state.listeners.click({ id: 4, url: 'https://top.com/' });
+  await delay();
+  assert.deepEqual(lastOf(offEnv.state.sets).hosts, ['youtube.com']);
+});
+
+test('isolated.js: supports wildcard and case-insensitive policies', async () => {
+  const { context, realState } = frameEnv({ isTop: false });
+  realState.hidden = true;
+  runFrameIsolated({
+    context,
+    isTop: false,
+    ancestors: ['https://app.ABC.com'],
+    prefs: {
+      hosts: ['*.abc.com'],
+      policies: { '*.abc.com': ['visibility'] }
+    }
+  });
+  await delay();
+  assert.equal(context.document.visibilityState, 'hidden');
+});
+
+test('frameMode on unlisted site does not track setInterval or skip unload before active', () => {
+  const calls = [];
+  let vmWin;
+  let workerConstructed = false;
+  const { context } = createMainEnv({
+    onProtoAddEventListener(type) {
+      calls.push(type);
+    },
+    setupContext(ctx) {
+      ctx.top = {};
+      ctx.Worker = function() { workerConstructed = true; };
+      ctx.Blob = function() {};
+      ctx.URL = { createObjectURL: () => 'blob:x', revokeObjectURL() {} };
+      ctx.setInterval = () => 42;
+      ctx.clearInterval = () => {};
+      vm.runInContext('globalThis[Symbol.for("__lwys_ctv_frame__")] = true', ctx);
+    }
+  });
+  vmWin = vm.runInContext('window', context);
+  context.document.permissionsPolicy = {
+    allowsFeature: () => false
+  };
+
+  // setInterval returns native id (42) rather than tracking into worker-timers (1e9+)
+  const iv = context.setInterval(() => {}, 10);
+  assert.equal(iv, 42);
+  assert.equal(workerConstructed, false);
+
+  // inactive frameMode does not suppress unload addEventListener
+  context.EventTarget.prototype.addEventListener.call(vmWin, 'unload', () => {});
+  assert.deepEqual(calls, ['unload']);
 });

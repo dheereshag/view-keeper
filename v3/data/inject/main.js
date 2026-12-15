@@ -4,7 +4,7 @@
   delete globalThis[REG];
 
   if (reg) {
-    const { INSTALLED, patchers } = reg;
+    const { INSTALLED, patchers, frameMode } = reg;
 
     const prefs = {
       enabled: true,
@@ -22,6 +22,10 @@
       pip: true,
       timers: false
     };
+    /* a third-party iframe stays inactive until isolated.js confirms that its top site is enabled */
+    if (frameMode) {
+      prefs.enabled = false;
+    }
 
     const isActive = (key = null) => prefs.enabled && (key === null || Boolean(prefs[key]));
 
@@ -242,6 +246,7 @@
         doc,
         Doc,
         INSTALLED,
+        frameMode: Boolean(frameMode),
         isActive,
         prefsReady: () => prefsReady,
         block,

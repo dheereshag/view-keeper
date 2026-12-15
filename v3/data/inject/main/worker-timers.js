@@ -4,6 +4,7 @@
     reg.patchers.push(ctx => {
       const {
         win,
+        frameMode,
         isActive,
         prefsReady,
         prefsCallbacks,
@@ -131,7 +132,7 @@ onmessage = ({data: d}) => {
         apply(target, self, args) {
           if (
             typeof args[0] !== 'function' ||
-            !(isActive('timers') || (repeat && !prefsReady()))
+            !(isActive('timers') || (!frameMode && repeat && !prefsReady()))
           ) {
             return Reflect.apply(target, self, args);
           }

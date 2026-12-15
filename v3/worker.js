@@ -126,23 +126,99 @@ const MAIN_SCRIPTS = [
   'data/inject/main/events.js',
   'data/inject/main.js'
 ];
+const FRAME_MAIN_SCRIPTS = ['data/inject/frame.js', ...MAIN_SCRIPTS];
+const FRAME_ISOLATED_SCRIPTS = ['data/inject/frame-isolated.js', 'data/inject/isolated.js'];
 
-/* inject the registered scripts into the already-open document (no reload needed);
-   only runs in response to a user click. MAIN must run first: it listens for the
-   handshake that isolated.js posts as soon as it runs */
-const applyNow = async tabId => {
+const injectScripts = async (tabId, target, mainFiles, isolatedFiles) => {
   await chrome.scripting.executeScript({
-    target: {tabId, allFrames: true},
-    files: MAIN_SCRIPTS,
+    target: {tabId, ...target},
+    files: mainFiles,
     world: 'MAIN',
     injectImmediately: true
   });
   await chrome.scripting.executeScript({
-    target: {tabId, allFrames: true},
-    files: ['data/inject/isolated.js'],
+    target: {tabId, ...target},
+    files: isolatedFiles,
     world: 'ISOLATED',
     injectImmediately: true
   });
+};
+
+/* inject the registered scripts into the already-open document (no reload needed);
+   only runs in response to a user click. MAIN must run first: it listens for the
+   handshake that isolated.js posts as soon as it runs */
+const applyNow = async (tabId, {frames, iframes = true, hosts = []} = {}) => {
+  if (!Array.isArray(frames) || !frames.length || hosts.includes('*')) {
+    await injectScripts(tabId, {allFrames: true}, MAIN_SCRIPTS, ['data/inject/isolated.js']);
+    return;
+  }
+  const directFrameIds = [];
+  const thirdPartyFrameIds = [];
+  for (const frame of frames) {
+    const id = frame?.frameId;
+    if (typeof id !== 'number') {
+      continue;
+    }
+    const hostname = frame.result?.hostname || '';
+    if (id === 0 || (hostname && hosts.some(h => matchesHost(hostname, h)))) {
+      directFrameIds.push(id);
+    }
+    else {
+      thirdPartyFrameIds.push(id);
+    }
+  }
+  if (directFrameIds.length) {
+    await injectScripts(tabId, {frameIds: directFrameIds}, MAIN_SCRIPTS, ['data/inject/isolated.js']);
+  }
+  if (iframes && thirdPartyFrameIds.length) {
+    await injectScripts(tabId, {frameIds: thirdPartyFrameIds}, FRAME_MAIN_SCRIPTS, FRAME_ISOLATED_SCRIPTS);
+  }
+};
+
+/* fetch/XHR, sendBeacon/ping, WebSocket and WebTransport requests from an enabled
+   website to another site ('thirdParty' = a different registrable domain) */
+const NETWORK_RULE_ID = 1;
+const dnrDomain = h => {
+  const bare = String(h).trim().toLowerCase().replace(/^\*\./, '');
+  return /^[a-z0-9.-]+$/.test(bare) && !bare.startsWith('.') && !bare.endsWith('.') && !bare.includes('..')
+    ? bare
+    : '';
+};
+const networkRules = prefs => {
+  if (!prefs.enabled || !prefs.network || !prefs.hosts.length) {
+    return [];
+  }
+  const policies = (prefs.policies && typeof prefs.policies === 'object' && !Array.isArray(prefs.policies))
+    ? prefs.policies
+    : {};
+  if (Array.isArray(policies['*']) && policies['*'].includes('network')) {
+    return [];
+  }
+  const excluded = Object.keys(policies)
+    .filter(h => Array.isArray(policies[h]) && policies[h].includes('network'))
+    .map(dnrDomain)
+    .filter((h, i, l) => h && l.indexOf(h) === i);
+  const condition = {
+    domainType: 'thirdParty',
+    resourceTypes: ['xmlhttprequest', 'ping', 'websocket', 'webtransport']
+  };
+  // initiatorDomains also covers subdomains, so '*.example.com' becomes 'example.com'
+  if (!prefs.hosts.includes('*')) {
+    const initiators = prefs.hosts.map(dnrDomain).filter((h, i, l) => h && l.indexOf(h) === i);
+    if (!initiators.length) {
+      return [];
+    }
+    condition.initiatorDomains = initiators;
+  }
+  if (excluded.length) {
+    condition.excludedInitiatorDomains = excluded;
+  }
+  return [{
+    id: NETWORK_RULE_ID,
+    priority: 1,
+    action: {type: 'block'},
+    condition
+  }];
 };
 
 /* enable or disable */
@@ -156,7 +232,10 @@ const activate = () => {
 
   chrome.storage.local.get({
     enabled: true,
-    hosts: []
+    hosts: [],
+    network: false,
+    iframes: true,
+    policies: {}
   }, async prefs => {
     try {
       await chrome.scripting.unregisterContentScripts();
@@ -174,7 +253,7 @@ const activate = () => {
           props['matches'] = prefs.hosts.map(h => '*://' + h + '/*');
         }
 
-        await chrome.scripting.registerContentScripts([{
+        const scripts = [{
           ...props,
           'id': 'main',
           'js': MAIN_SCRIPTS,
@@ -184,12 +263,45 @@ const activate = () => {
           'id': 'isolated',
           'js': ['data/inject/isolated.js'],
           'world': 'ISOLATED'
-        }]);
+        }];
+        // third-party iframes of enabled websites; with '*' every frame is covered already
+        if (prefs.iframes && !prefs.hosts.includes('*')) {
+          const frames = {
+            ...props,
+            'matches': ['*://*/*'],
+            'excludeMatches': props['matches']
+          };
+          scripts.push({
+            ...frames,
+            'id': 'frames',
+            'js': FRAME_MAIN_SCRIPTS,
+            'world': 'MAIN'
+          }, {
+            ...frames,
+            'id': 'frames-isolated',
+            'js': FRAME_ISOLATED_SCRIPTS,
+            'world': 'ISOLATED'
+          });
+        }
+        await chrome.scripting.registerContentScripts(scripts);
       }
     }
     catch (e) {
       notify(undefined, 'Blocker Registration Failed: ' + e.message);
       console.error('Blocker Registration Failed', e);
+    }
+    try {
+      await chrome.declarativeNetRequest.updateDynamicRules({
+        removeRuleIds: [NETWORK_RULE_ID],
+        addRules: networkRules(prefs)
+      });
+    }
+    catch (e) {
+      await chrome.declarativeNetRequest.updateDynamicRules({
+        removeRuleIds: [NETWORK_RULE_ID],
+        addRules: []
+      }).catch(ignore);
+      console.error('Network Rule Registration Failed', e);
     }
     activate.busy = false;
     if (activate.dirty) {
@@ -205,7 +317,7 @@ const activate = () => {
 chrome.runtime.onStartup.addListener(activate);
 chrome.runtime.onInstalled.addListener(activate);
 chrome.storage.onChanged.addListener(ps => {
-  if (ps.enabled || ps.hosts) {
+  if (ps.enabled || ps.hosts || ps.network || ps.iframes || ps.policies) {
     activate();
   }
 });
@@ -216,15 +328,17 @@ chrome.action.onClicked.addListener(tab => chrome.storage.local.get({
   hosts: [],
   enabled: true,
   badge: true,
-  reload: false
+  reload: false,
+  iframes: true
 }, async prefs => {
   if (!tab.url?.startsWith('http')) {
     return notify(tab.id, i18n('action_title_unknown'));
   }
 
-  const {enabled, badge, reload: legacy} = prefs;
+  const {enabled, badge, reload: legacy, iframes} = prefs;
   let hosts = prefs.hosts.slice();
 
+  let inspected = true;
   const frames = await chrome.scripting.executeScript({
     target: {
       tabId: tab.id,
@@ -238,16 +352,18 @@ chrome.action.onClicked.addListener(tab => chrome.storage.local.get({
       protected: self.PROTECTED === true
     }),
     injectImmediately: true
-  }).catch(() => [{
-    result: {
-      hostname: urlHost(tab.url),
-      protected: false
-    },
-    frameId: 0
-  }]);
+  }).catch(() => {
+    inspected = false;
+    return [{
+      result: {
+        hostname: urlHost(tab.url),
+        protected: false
+      },
+      frameId: 0
+    }];
+  });
 
   const results = frames || [];
-  const hostnames = results.map(o => o.result?.hostname).filter((s, i, l) => s && l.indexOf(s) === i);
   const topEntry = results.find(o => o.frameId === 0) || results[0] || {};
   const top = topEntry.result?.hostname;
   if (!top) {
@@ -267,7 +383,7 @@ chrome.action.onClicked.addListener(tab => chrome.storage.local.get({
       }
       if (!topProtected) { // e.g. '*' was added on the options page after this tab loaded
         try {
-          await applyNow(tab.id);
+          await applyNow(tab.id, inspected ? {frames: results, iframes, hosts} : undefined);
         }
         catch (e) {
           console.error('[View Keeper]', 'Immediate injection failed; reloading the tab', e);
@@ -276,17 +392,11 @@ chrome.action.onClicked.addListener(tab => chrome.storage.local.get({
       }
       return paint(tab.id, badge ? 'ON' : '', COLORS.on, title);
     }
-    for (const hostname of hostnames) {
-      hosts = hosts.filter(h => !matchesHost(hostname, h));
-    }
+    hosts = hosts.filter(h => !matchesHost(top, h));
   }
-  // adding to the list; skip hosts already covered by an existing entry
-  else {
-    for (const hostname of hostnames) {
-      if (!hosts.some(h => matchesHost(hostname, h))) {
-        hosts.push(hostname);
-      }
-    }
+  // adding to the list; skip if already covered by an existing entry
+  else if (!hosts.some(h => matchesHost(top, h))) {
+    hosts.push(top);
   }
 
   const active = enabled && hosts.some(h => matchesHost(top, h));
@@ -309,11 +419,11 @@ chrome.action.onClicked.addListener(tab => chrome.storage.local.get({
       return;
     }
 
-    chrome.storage.local.set({hosts}); // triggers activate();
+    await chrome.storage.local.set({hosts}); // triggers activate();
 
     if (active) {
       try {
-        await applyNow(tab.id);
+        await applyNow(tab.id, inspected ? {frames: results, iframes, hosts} : undefined);
       }
       catch (e) {
         console.error('[View Keeper]', 'Immediate injection failed; reloading the tab', e);

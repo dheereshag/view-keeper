@@ -7,7 +7,8 @@
   "description": "__MSG_description__",
   "permissions": [
     "storage",
-    "scripting"
+    "scripting",
+    "declarativeNetRequestWithHostAccess"
   ],
   "host_permissions": [
     "*://*/*"
